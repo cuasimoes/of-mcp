@@ -9,7 +9,7 @@
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { HttpConfig } from './config.js';
+import { isLoopbackHost, type HttpConfig } from './config.js';
 import type { TokenVerifier } from './auth.js';
 import { logger } from '../utils/logger.js';
 
@@ -44,6 +44,9 @@ export function startHttpServer(
   createMcpServer: () => McpServer,
   verifyToken: TokenVerifier
 ): Promise<Server> {
+  if (!isLoopbackHost(config.host)) {
+    logger.warn(`Binding to non-loopback address ${config.host}: keep this behind a TLS tunnel, never plain HTTP on a public interface`);
+  }
   const server = createHttpServer((req, res) => {
     handle(req, res).catch((err: unknown) => {
       logger.error('Unhandled HTTP error', { error: (err as Error).message });
@@ -79,7 +82,10 @@ export function startHttpServer(
       body = await readJsonBody(req);
     } catch (err) {
       const tooLarge = err instanceof BodyTooLargeError;
-      sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? 'Payload Too Large' : 'Invalid JSON body' });
+      // Close after a 413: the rest of the oversized body is unread, so reusing
+      // the keep-alive socket would reset the client's next request.
+      sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? 'Payload Too Large' : 'Invalid JSON body' },
+        tooLarge ? { Connection: 'close' } : {});
       return;
     }
 

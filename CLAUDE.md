@@ -18,8 +18,8 @@ npm run start
 npm run typecheck
 
 # Run the automated unit tests
-# (esbuild-transpiles the pure date utils, then runs node:test; needs neither a
-#  full build nor OmniFocus)
+# (esbuild-transpiles the pure date/build-info utils, the src/http modules and
+#  src/server.ts, then runs node:test; needs neither a full build nor OmniFocus)
 npm test
 
 # OmniFocus integration scripts (tests/test-*.mjs) require manual runs against a

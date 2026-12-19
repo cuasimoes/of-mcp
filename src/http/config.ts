@@ -16,6 +16,8 @@ export const ENV_AUTH_HEADER = 'OF_MCP_AUTH_HEADER';
 
 export const HTTP_FLAG = '--http';
 const TRANSPORT_HTTP = 'http';
+const TRANSPORT_STDIO = 'stdio';
+const LOOPBACK_HOSTS = ['127.0.0.1', '::1', '[::1]', 'localhost'];
 
 // Loopback by default: the server is meant to sit behind a TLS tunnel, never
 // directly on a public interface.
@@ -46,9 +48,22 @@ export class HttpConfigError extends Error {
 
 type Env = Record<string, string | undefined>;
 
-/** True when the user opted in to HTTP via OF_MCP_TRANSPORT=http or the --http flag. */
+/** True for loopback bind addresses / hostnames. */
+export function isLoopbackHost(host: string): boolean {
+  return LOOPBACK_HOSTS.includes(host.toLowerCase());
+}
+
+/**
+ * True when the user opted in to HTTP via OF_MCP_TRANSPORT=http or the --http flag.
+ * An unrecognised OF_MCP_TRANSPORT value throws rather than silently falling
+ * back to stdio, since a typo there would otherwise hide an intended HTTP setup.
+ */
 export function isHttpMode(env: Env, argv: string[]): boolean {
-  return env[ENV_TRANSPORT]?.trim().toLowerCase() === TRANSPORT_HTTP || argv.includes(HTTP_FLAG);
+  const raw = env[ENV_TRANSPORT]?.trim().toLowerCase();
+  if (raw && raw !== TRANSPORT_HTTP && raw !== TRANSPORT_STDIO) {
+    throw new HttpConfigError(`${ENV_TRANSPORT} must be "${TRANSPORT_STDIO}" or "${TRANSPORT_HTTP}", got "${raw}"`);
+  }
+  return raw === TRANSPORT_HTTP || argv.includes(HTTP_FLAG);
 }
 
 /**
@@ -66,10 +81,17 @@ export function loadHttpConfig(env: Env): HttpConfig {
   }
 
   const jwksUrl = env[ENV_AUTH_JWKS_URL]!.trim();
+  let jwks: URL;
   try {
-    new URL(jwksUrl);
+    jwks = new URL(jwksUrl);
   } catch {
     throw new HttpConfigError(`${ENV_AUTH_JWKS_URL} is not a valid URL`);
+  }
+  // Signing keys fetched over plain HTTP could be swapped by a network attacker,
+  // which would defeat the whole check. Loopback http is allowed for local testing.
+  const httpOk = jwks.protocol === 'http:' && isLoopbackHost(jwks.hostname);
+  if (jwks.protocol !== 'https:' && !httpOk) {
+    throw new HttpConfigError(`${ENV_AUTH_JWKS_URL} must be an https URL (http is allowed only for loopback hosts)`);
   }
 
   const portText = env[ENV_HTTP_PORT]?.trim();

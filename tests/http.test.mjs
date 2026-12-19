@@ -252,3 +252,59 @@ test('HS256 is rejected even if the JWKS publishes a symmetric key', async () =>
     .sign(secret);
   assert.equal(await verify(token), false);
 });
+
+// --- ordering: auth runs before method and body handling -------------------
+
+const OVER_LIMIT_BYTES = 4 * 1024 * 1024 + 1024;
+
+test('unauthenticated GET is 401, not 405', async () => {
+  assert.equal((await fetch(`${baseUrl}${MCP_PATH}`)).status, 401);
+});
+
+test('unauthenticated POST with an unparseable body is 401, not 400', async () => {
+  assert.equal((await post(MCP_PATH, undefined, { body: '{bad' })).status, 401);
+});
+
+test('unauthenticated POST over the body limit is 401, not 413', async () => {
+  assert.equal((await post(MCP_PATH, undefined, { body: 'x'.repeat(OVER_LIMIT_BYTES) })).status, 401);
+});
+
+test('authenticated POST over the body limit is 413, and the next request still works', async () => {
+  const token = await sign();
+  const res = await post(MCP_PATH, token, { body: 'x'.repeat(OVER_LIMIT_BYTES) });
+  assert.equal(res.status, 413);
+  assert.equal(res.headers.get('connection'), 'close');
+  assert.equal((await post(MCP_PATH, token)).status, 200);
+});
+
+// --- clock tolerance boundary --------------------------------------------------
+
+test('token expired two minutes ago is rejected (tolerance is small)', async () => {
+  const token = await sign({ exp: Math.floor(Date.now() / 1000) - 120 });
+  assert.equal((await post(MCP_PATH, token)).status, 401);
+});
+
+// --- config: JWKS scheme, transport value, loopback -------------------------------
+
+test('JWKS URL must be https unless the host is loopback', () => {
+  const withJwks = (u) => ({ ...validEnv, OF_MCP_AUTH_JWKS_URL: u });
+  assert.throws(() => loadHttpConfig(withJwks('http://issuer.example/certs')), HttpConfigError);
+  assert.throws(() => loadHttpConfig(withJwks('ftp://issuer.example/certs')), HttpConfigError);
+  assert.doesNotThrow(() => loadHttpConfig(withJwks('https://issuer.example/certs')));
+  assert.doesNotThrow(() => loadHttpConfig(withJwks('http://127.0.0.1:9000/jwks')));
+  assert.doesNotThrow(() => loadHttpConfig(withJwks('http://localhost:9000/jwks')));
+  assert.doesNotThrow(() => loadHttpConfig(withJwks('http://[::1]:9000/jwks')));
+});
+
+test('unrecognised OF_MCP_TRANSPORT value is an error, not a stdio fallback', () => {
+  assert.throws(() => isHttpMode({ OF_MCP_TRANSPORT: 'htpp' }, []), HttpConfigError);
+  assert.equal(isHttpMode({ OF_MCP_TRANSPORT: '' }, []), false);
+  assert.equal(isHttpMode({ OF_MCP_TRANSPORT: 'HTTP' }, []), true);
+});
+
+test('server entrypoint exits non-zero on an unrecognised OF_MCP_TRANSPORT', () => {
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OF_MCP_'))), OF_MCP_TRANSPORT: 'htpp' };
+  const result = spawnSync(process.execPath, ['dist/server-test.mjs'], { env, encoding: 'utf8', timeout: 20000 });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /OF_MCP_TRANSPORT must be/);
+});

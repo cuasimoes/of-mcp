@@ -295,7 +295,15 @@ return server;
 
 logger.info(`OmniFocus MCP server v${pkg.version} starting`);
 
-if (isHttpMode(process.env, process.argv.slice(2))) {
+let httpMode = false;
+try {
+  httpMode = isHttpMode(process.env, process.argv.slice(2));
+} catch (err) {
+  logger.error((err as Error).message);
+  process.exit(1);
+}
+
+if (httpMode) {
   // Opt-in HTTP transport. Config errors exit non-zero before anything is
   // bound: there is deliberately no unauthenticated fallback.
   try {

@@ -7,6 +7,7 @@
  */
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import type { HttpConfig } from './config.js';
+import { logger } from '../utils/logger.js';
 
 // Asymmetric algorithms only. Excluding "none" and HS* is what stops an
 // attacker forging a token by signing with the public key as an HMAC secret.
@@ -54,9 +55,11 @@ export function createTokenVerifier(
         requiredClaims: ['exp'],
       });
       return true;
-    } catch {
-      // Deliberately collapse every failure (bad signature, expiry, claims,
-      // JWKS fetch error) so callers cannot leak the reason to the client.
+    } catch (err) {
+      // The client only ever sees a bare 401, but operators need the reason.
+      // Log the error class/code and failing claim only; never the token.
+      const e = err as { name?: string; code?: string; claim?: string };
+      logger.warn('Token rejected', { name: e.name, code: e.code, claim: e.claim });
       return false;
     }
   };
