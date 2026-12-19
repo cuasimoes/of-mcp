@@ -36,14 +36,24 @@ export function createTokenVerifier(
   keySource: JWTVerifyGetKey = createRemoteJWKSet(new URL(config.jwksUrl))
 ): TokenVerifier {
   return async (headerValue) => {
-    if (!headerValue) return false;
+    // Early rejections log a reason only, never the header value.
+    if (!headerValue) {
+      logger.warn('Token rejected', { reason: 'missing' });
+      return false;
+    }
 
     let token = headerValue.trim();
     if (config.tokenHeader === AUTHORIZATION_HEADER) {
-      if (!BEARER_PREFIX.test(token)) return false;
+      if (!BEARER_PREFIX.test(token)) {
+        logger.warn('Token rejected', { reason: 'no-bearer' });
+        return false;
+      }
       token = token.replace(BEARER_PREFIX, '');
     }
-    if (!token) return false;
+    if (!token) {
+      logger.warn('Token rejected', { reason: 'missing' });
+      return false;
+    }
 
     try {
       await jwtVerify(token, keySource, {

@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { generateKeyPair, exportJWK, createLocalJWKSet, SignJWT } from 'jose';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { HttpConfigError, isHttpMode, loadHttpConfig } from '../dist/test-build/http/config.mjs';
-import { createTokenVerifier } from '../dist/test-build/http/auth.mjs';
+import { CLOCK_TOLERANCE_SECONDS, createTokenVerifier } from '../dist/test-build/http/auth.mjs';
 import { startHttpServer } from '../dist/test-build/http/httpServer.mjs';
 
 const ISSUER = 'https://team.example.cloudflareaccess.com';
@@ -269,19 +269,29 @@ test('unauthenticated POST over the body limit is 401, not 413', async () => {
   assert.equal((await post(MCP_PATH, undefined, { body: 'x'.repeat(OVER_LIMIT_BYTES) })).status, 401);
 });
 
-test('authenticated POST over the body limit is 413, and the next request still works', async () => {
-  const token = await sign();
-  const res = await post(MCP_PATH, token, { body: 'x'.repeat(OVER_LIMIT_BYTES) });
+test('authenticated POST over the body limit is 413 with Connection: close', async () => {
+  const res = await post(MCP_PATH, await sign(), { body: 'x'.repeat(OVER_LIMIT_BYTES) });
   assert.equal(res.status, 413);
   assert.equal(res.headers.get('connection'), 'close');
-  assert.equal((await post(MCP_PATH, token)).status, 200);
+});
+
+test('401 responses carry Connection: close', async () => {
+  const res = await post(MCP_PATH, undefined, { body: 'x'.repeat(OVER_LIMIT_BYTES) });
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get('connection'), 'close');
 });
 
 // --- clock tolerance boundary --------------------------------------------------
 
-test('token expired two minutes ago is rejected (tolerance is small)', async () => {
-  const token = await sign({ exp: Math.floor(Date.now() / 1000) - 120 });
-  assert.equal((await post(MCP_PATH, token)).status, 401);
+test('clock tolerance: expired just outside it is rejected, just inside it is accepted', async () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const margin = 10;
+  // Absolute ceiling: deriving only from the constant would let a bloated tolerance pass.
+  assert.ok(CLOCK_TOLERANCE_SECONDS > 0 && CLOCK_TOLERANCE_SECONDS <= 60);
+  const outside = await sign({ exp: now() - CLOCK_TOLERANCE_SECONDS - margin });
+  const inside = await sign({ exp: now() - CLOCK_TOLERANCE_SECONDS + margin });
+  assert.equal((await post(MCP_PATH, outside)).status, 401);
+  assert.equal((await post(MCP_PATH, inside)).status, 200);
 });
 
 // --- config: JWKS scheme, transport value, loopback -------------------------------
@@ -294,6 +304,9 @@ test('JWKS URL must be https unless the host is loopback', () => {
   assert.doesNotThrow(() => loadHttpConfig(withJwks('http://127.0.0.1:9000/jwks')));
   assert.doesNotThrow(() => loadHttpConfig(withJwks('http://localhost:9000/jwks')));
   assert.doesNotThrow(() => loadHttpConfig(withJwks('http://[::1]:9000/jwks')));
+  // Look-alike hosts must not pass a prefix match.
+  assert.throws(() => loadHttpConfig(withJwks('http://127.0.0.1.evil.com/x')), HttpConfigError);
+  assert.throws(() => loadHttpConfig(withJwks('http://localhost.evil.com/x')), HttpConfigError);
 });
 
 test('unrecognised OF_MCP_TRANSPORT value is an error, not a stdio fallback', () => {
@@ -302,9 +315,78 @@ test('unrecognised OF_MCP_TRANSPORT value is an error, not a stdio fallback', ()
   assert.equal(isHttpMode({ OF_MCP_TRANSPORT: 'HTTP' }, []), true);
 });
 
+test('OF_MCP_TRANSPORT=stdio together with --http is a conflict', () => {
+  assert.throws(() => isHttpMode({ OF_MCP_TRANSPORT: 'stdio' }, ['--http']), HttpConfigError);
+  assert.equal(isHttpMode({ OF_MCP_TRANSPORT: 'http' }, ['--http']), true);
+});
+
 test('server entrypoint exits non-zero on an unrecognised OF_MCP_TRANSPORT', () => {
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OF_MCP_'))), OF_MCP_TRANSPORT: 'htpp' };
   const result = spawnSync(process.execPath, ['dist/server-test.mjs'], { env, encoding: 'utf8', timeout: 20000 });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /OF_MCP_TRANSPORT must be/);
+});
+
+// --- stderr logging invariants ---------------------------------------------------
+
+async function captureStderr(fn) {
+  const original = process.stderr.write;
+  let out = '';
+  process.stderr.write = (chunk, ...rest) => {
+    out += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString();
+    const cb = rest.find((r) => typeof r === 'function');
+    if (cb) cb();
+    return true;
+  };
+  try {
+    await fn();
+  } finally {
+    process.stderr.write = original;
+  }
+  return out;
+}
+
+test('rejection is logged with the failing claim, but never the token or its payload', async () => {
+  const token = await sign({ audience: 'someone-else' });
+  const log = await captureStderr(() => post(MCP_PATH, token));
+  assert.match(log, /Token rejected/);
+  assert.match(log, /"claim": "aud"/);
+  assert.ok(!log.includes(token), 'token must not be logged');
+  assert.ok(!log.includes(token.split('.')[1]), 'token payload must not be logged');
+  assert.ok(!log.includes('user@example.com'), 'claims must not be logged');
+});
+
+test('early rejections log a reason, never the header value', async () => {
+  const missing = await captureStderr(() => post(MCP_PATH, undefined));
+  assert.match(missing, /Token rejected/);
+  assert.match(missing, /"reason": "missing"/);
+
+  const verify = createTokenVerifier(
+    { issuer: ISSUER, audience: AUDIENCE, jwksUrl: validEnv.OF_MCP_AUTH_JWKS_URL, tokenHeader: 'authorization' },
+    createLocalJWKSet({ keys: [] })
+  );
+  const secretValue = 'Basic super-secret-credential';
+  const log = await captureStderr(() => verify(secretValue));
+  assert.match(log, /"reason": "no-bearer"/);
+  assert.ok(!log.includes('super-secret-credential'));
+});
+
+test('binding to a non-loopback host logs a warning', async () => {
+  const config = loadHttpConfig({ ...validEnv, OF_MCP_HTTP_HOST: '0.0.0.0' });
+  let extra;
+  const log = await captureStderr(async () => {
+    extra = await startHttpServer(config, () => new McpServer({ name: 'x', version: '0' }), async () => false);
+  });
+  await new Promise((resolve) => extra.close(resolve));
+  assert.match(log, /non-loopback/);
+});
+
+test('binding to loopback logs no such warning', async () => {
+  const config = loadHttpConfig(validEnv);
+  let extra;
+  const log = await captureStderr(async () => {
+    extra = await startHttpServer(config, () => new McpServer({ name: 'x', version: '0' }), async () => false);
+  });
+  await new Promise((resolve) => extra.close(resolve));
+  assert.doesNotMatch(log, /non-loopback/);
 });

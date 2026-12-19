@@ -63,6 +63,9 @@ export function isHttpMode(env: Env, argv: string[]): boolean {
   if (raw && raw !== TRANSPORT_HTTP && raw !== TRANSPORT_STDIO) {
     throw new HttpConfigError(`${ENV_TRANSPORT} must be "${TRANSPORT_STDIO}" or "${TRANSPORT_HTTP}", got "${raw}"`);
   }
+  if (raw === TRANSPORT_STDIO && argv.includes(HTTP_FLAG)) {
+    throw new HttpConfigError(`${ENV_TRANSPORT}=${TRANSPORT_STDIO} conflicts with ${HTTP_FLAG}; use one or the other`);
+  }
   return raw === TRANSPORT_HTTP || argv.includes(HTTP_FLAG);
 }
 

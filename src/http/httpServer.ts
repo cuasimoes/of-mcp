@@ -67,7 +67,9 @@ export function startHttpServer(
     const headerValue = req.headers[config.tokenHeader];
     const token = Array.isArray(headerValue) ? headerValue[0] : headerValue;
     if (!(await verifyToken(token))) {
-      sendJson(res, 401, { error: 'Unauthorized' });
+      // Close so an unauthenticated client can't make us drain an arbitrary
+      // body (we never read it) on a kept-alive socket.
+      sendJson(res, 401, { error: 'Unauthorized' }, { Connection: 'close' });
       return;
     }
 

@@ -82,7 +82,7 @@ node dist/server.js
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `OF_MCP_TRANSPORT` | no | `stdio` | Set to `http` (or pass `--http`) to enable HTTP |
+| `OF_MCP_TRANSPORT` | no | `stdio` | Set to `http` (or pass `--http`) to enable HTTP. Any other value is an error, as is `stdio` combined with `--http` |
 | `OF_MCP_HTTP_HOST` | no | `127.0.0.1` | Bind address |
 | `OF_MCP_HTTP_PORT` | no | `8765` | Port |
 | `OF_MCP_HTTP_PATH` | no | `/mcp` | The only path served; everything else is 404 |
