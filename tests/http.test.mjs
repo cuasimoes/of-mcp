@@ -7,6 +7,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import http from 'node:http';
 import { generateKeyPair, exportJWK, createLocalJWKSet, SignJWT } from 'jose';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { HttpConfigError, isHttpMode, loadHttpConfig } from '../dist/test-build/http/config.mjs';
@@ -257,6 +258,29 @@ test('HS256 is rejected even if the JWKS publishes a symmetric key', async () =>
 
 const OVER_LIMIT_BYTES = 4 * 1024 * 1024 + 1024;
 
+// The server answers an over-limit upload and closes the socket without reading
+// the rest, so the client can lose the race and see a reset before the response.
+// Retry a few times; any response that does arrive must be the expected one.
+const OVERSIZED_ATTEMPTS = 8;
+
+async function postOversized(token) {
+  const url = new URL(`${baseUrl}${MCP_PATH}`);
+  const payload = Buffer.alloc(OVER_LIMIT_BYTES, 'x');
+  for (let attempt = 0; attempt < OVERSIZED_ATTEMPTS; attempt++) {
+    const result = await new Promise((resolve) => {
+      const req = http.request(
+        { host: url.hostname, port: url.port, path: url.pathname, method: 'POST', agent: false,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length, ...(token ? { [TOKEN_HEADER]: token } : {}) } },
+        (res) => { res.resume(); resolve({ status: res.statusCode, connection: res.headers.connection }); }
+      );
+      req.on('error', () => resolve(null));
+      req.end(payload);
+    });
+    if (result) return result;
+  }
+  assert.fail('no response received to an over-limit upload');
+}
+
 test('unauthenticated GET is 401, not 405', async () => {
   assert.equal((await fetch(`${baseUrl}${MCP_PATH}`)).status, 401);
 });
@@ -266,19 +290,19 @@ test('unauthenticated POST with an unparseable body is 401, not 400', async () =
 });
 
 test('unauthenticated POST over the body limit is 401, not 413', async () => {
-  assert.equal((await post(MCP_PATH, undefined, { body: 'x'.repeat(OVER_LIMIT_BYTES) })).status, 401);
+  assert.equal((await postOversized(undefined)).status, 401);
 });
 
 test('authenticated POST over the body limit is 413 with Connection: close', async () => {
-  const res = await post(MCP_PATH, await sign(), { body: 'x'.repeat(OVER_LIMIT_BYTES) });
+  const res = await postOversized(await sign());
   assert.equal(res.status, 413);
-  assert.equal(res.headers.get('connection'), 'close');
+  assert.equal(res.connection, 'close');
 });
 
 test('401 responses carry Connection: close', async () => {
-  const res = await post(MCP_PATH, undefined, { body: 'x'.repeat(OVER_LIMIT_BYTES) });
+  const res = await postOversized(undefined);
   assert.equal(res.status, 401);
-  assert.equal(res.headers.get('connection'), 'close');
+  assert.equal(res.connection, 'close');
 });
 
 // --- clock tolerance boundary --------------------------------------------------
