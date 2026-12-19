@@ -8,6 +8,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import http from 'node:http';
+import net from 'node:net';
 import { generateKeyPair, exportJWK, createLocalJWKSet, SignJWT } from 'jose';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { HttpConfigError, isHttpMode, loadHttpConfig } from '../dist/test-build/http/config.mjs';
@@ -275,7 +276,9 @@ function headersOnly(path, method = 'POST') {
         res.resume();
         const { statusCode } = res;
         const connection = res.headers.connection;
-        res.socket.once('close', () => { agent.destroy(); resolve({ status: statusCode, connection, socketClosed: true }); });
+        // The server must also actually close the socket, promptly.
+        const closeTimer = setTimeout(() => { agent.destroy(); reject(new Error('server did not close the socket')); }, HEADERS_ONLY_TIMEOUT_MS);
+        res.socket.once('close', () => { clearTimeout(closeTimer); agent.destroy(); resolve({ status: statusCode, connection, socketClosed: true }); });
       }
     );
     req.setTimeout(HEADERS_ONLY_TIMEOUT_MS, () => { agent.destroy(); req.destroy(new Error('timed out waiting for the server to answer and close')); });
@@ -489,7 +492,7 @@ test('an unreachable JWKS URL logs a safe cause, still without token data', asyn
   });
   const token = await sign();
   const log = await captureStderr(() => verify(token));
-  assert.match(log, /jwks-unavailable/);
+  assert.match(log, /key-source-error/);
   assert.match(log, /ECONNREFUSED/);
   assert.ok(!log.includes(token));
   assert.ok(!log.includes(token.split('.')[1]));
@@ -498,6 +501,101 @@ test('an unreachable JWKS URL logs a safe cause, still without token data', asyn
 
 test('validation failures still log only name/code/claim, with no message or cause', async () => {
   const log = await captureStderr(async () => post(MCP_PATH, await sign({ audience: 'someone-else' })));
-  assert.doesNotMatch(log, /jwks-unavailable/);
+  assert.doesNotMatch(log, /key-source-error/);
   assert.doesNotMatch(log, /"message"/);
+});
+
+// --- key-source error classification ----------------------------------------------
+
+async function withJwksServer(handler, fn) {
+  const jwksServer = http.createServer(handler);
+  await new Promise((resolve) => jwksServer.listen(0, '127.0.0.1', resolve));
+  try {
+    return await fn(`http://127.0.0.1:${jwksServer.address().port}/certs`);
+  } finally {
+    await new Promise((resolve) => { jwksServer.close(resolve); jwksServer.closeAllConnections(); });
+  }
+}
+
+async function verifyAgainstJwks(jwksUrl) {
+  const verify = createTokenVerifier({ issuer: ISSUER, audience: AUDIENCE, jwksUrl, tokenHeader: TOKEN_HEADER });
+  const token = await sign();
+  const log = await captureStderr(() => verify(token));
+  assert.ok(!log.includes(token) && !log.includes(token.split('.')[1]) && !log.includes('user@example.com'));
+  return log;
+}
+
+test('a 500 from the JWKS endpoint logs key-source-error with the message', async () => {
+  const log = await withJwksServer((_req, res) => { res.writeHead(500); res.end('boom'); }, verifyAgainstJwks);
+  assert.match(log, /key-source-error/);
+  assert.match(log, /Expected 200 OK/);
+});
+
+test('a malformed JWKS document logs ERR_JWKS_INVALID with the message', async () => {
+  const log = await withJwksServer(
+    (_req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"keys":"x"}'); },
+    verifyAgainstJwks
+  );
+  assert.match(log, /ERR_JWKS_INVALID/);
+  assert.match(log, /key-source-error/);
+  assert.match(log, /malformed/);
+});
+
+test('a TypeError raised outside the key source does not get its message logged', async () => {
+  // A key source that hands back a key of the wrong type makes jose throw a
+  // TypeError from its own verification code, not from the key source.
+  const wrongKeyType = async () => new TextEncoder().encode('not-an-rsa-key');
+  const verify = createTokenVerifier(
+    { issuer: ISSUER, audience: AUDIENCE, jwksUrl: validEnv.OF_MCP_AUTH_JWKS_URL, tokenHeader: TOKEN_HEADER },
+    wrongKeyType
+  );
+  const log = await captureStderr(async () => verify(await sign()));
+  assert.match(log, /Token rejected/);
+  assert.doesNotMatch(log, /key-source-error/);
+  assert.doesNotMatch(log, /"message"/);
+});
+
+test('a JWKS timeout logs the cause name', async () => {
+  // Simulated key source failing the way jose's timeout does (cause: DOMException).
+  const failing = async () => {
+    const err = new TypeError('fetch failed');
+    err.cause = { name: 'TimeoutError', code: 23 };
+    throw err;
+  };
+  const verify = createTokenVerifier(
+    { issuer: ISSUER, audience: AUDIENCE, jwksUrl: validEnv.OF_MCP_AUTH_JWKS_URL, tokenHeader: TOKEN_HEADER },
+    failing
+  );
+  const log = await captureStderr(async () => verify(await sign()));
+  assert.match(log, /"causeName": "TimeoutError"/);
+});
+
+test('JWKS URL containing credentials is rejected', () => {
+  assert.throws(() => loadHttpConfig({ ...validEnv, OF_MCP_AUTH_JWKS_URL: 'https://user:secret@issuer.example/certs' }), HttpConfigError);
+  assert.throws(() => loadHttpConfig({ ...validEnv, OF_MCP_AUTH_JWKS_URL: 'https://user@issuer.example/certs' }), HttpConfigError);
+});
+
+// --- request timeouts --------------------------------------------------------------
+
+test('an authenticated client that declares a body but sends none is cut off by the request timeout', async () => {
+  const config = loadHttpConfig(validEnv);
+  const short = { requestMs: 300, headersMs: 200, checkIntervalMs: 50 };
+  const slowServer = await startHttpServer(
+    config, () => new McpServer({ name: 'x', version: '0' }), async () => true, short);
+  try {
+    const closedAfterMs = await new Promise((resolve, reject) => {
+      const started = Date.now();
+      const socket = net.connect(slowServer.address().port, '127.0.0.1', () => {
+        socket.write(`POST ${MCP_PATH} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n${TOKEN_HEADER}: t\r\n\r\n`);
+      });
+      socket.resume();
+      socket.on('close', () => resolve(Date.now() - started));
+      socket.on('error', () => {});
+      setTimeout(() => { socket.destroy(); reject(new Error('server held the socket open')); }, HEADERS_ONLY_TIMEOUT_MS);
+    });
+    assert.ok(closedAfterMs < HEADERS_ONLY_TIMEOUT_MS);
+  } finally {
+    slowServer.closeAllConnections();
+    await new Promise((resolve) => slowServer.close(resolve));
+  }
 });

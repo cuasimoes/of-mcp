@@ -95,6 +95,11 @@ export function loadHttpConfig(env: Env): HttpConfig {
   } catch {
     throw new HttpConfigError(`${ENV_AUTH_JWKS_URL} is not a valid URL`);
   }
+  // undici echoes the URL (credentials included) in its network errors, which
+  // we log on every failed request.
+  if (jwks.username || jwks.password) {
+    throw new HttpConfigError(`${ENV_AUTH_JWKS_URL} must not contain credentials`);
+  }
   // Signing keys fetched over plain HTTP could be swapped by a network attacker,
   // which would defeat the whole check. Loopback http is allowed for local testing.
   const httpOk = jwks.protocol === 'http:' && isLoopbackHost(jwks.hostname);

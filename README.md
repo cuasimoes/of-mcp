@@ -99,7 +99,7 @@ node dist/server.js
 - The server binds to loopback by default. Put it behind a TLS-terminating tunnel; **never serve it as plain HTTP on a public interface**, and do not rely on the token alone over an untrusted network.
 - of-mcp exposes all its tools, including writes. If remote agents should only read, enforce a read-only tool allowlist at the gateway; of-mcp does not filter tools itself.
 - Unauthenticated requests get a bare `401` with no `WWW-Authenticate` header: OAuth discovery is the gateway's job, so clients must connect through the gateway, not the origin.
-- The JWKS URL must be `https` (plain `http` is accepted only for loopback hosts, for local testing). Binding to a non-loopback host logs a warning.
+- The JWKS URL must be `https` (plain `http` is accepted only for loopback hosts, for local testing). Binding to a non-loopback host logs a warning. The JWKS URL must not embed credentials.
 - The transport is stateless (no `Mcp-Session-Id`): each POST is independent, `GET`/`DELETE` return 405.
 
 ## 📋 Requirements

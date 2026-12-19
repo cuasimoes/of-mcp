@@ -24,6 +24,15 @@ export const CLOCK_TOLERANCE_SECONDS = 30;
 const AUTHORIZATION_HEADER = 'authorization';
 const BEARER_PREFIX = /^Bearer\s+/i;
 
+// Marks errors that came out of the key source (JWKS fetch/parse/selection), as
+// opposed to errors raised elsewhere during verification. Only tagged errors are
+// trusted to have a message free of token data. Module-private on purpose.
+const FROM_KEY_SOURCE = Symbol('fromKeySource');
+
+// Error codes/names that, when tagged, indicate a key-retrieval problem.
+const RETRIEVAL_CODES = ['ERR_JWKS_TIMEOUT', 'ERR_JOSE_GENERIC', 'ERR_JWKS_INVALID'];
+const RETRIEVAL_NAMES = ['TypeError'];
+
 /** Resolves to true only for a token that fully verifies. Never throws. */
 export type TokenVerifier = (headerValue: string | undefined) => Promise<boolean>;
 
@@ -35,6 +44,17 @@ export function createTokenVerifier(
   config: Pick<HttpConfig, 'issuer' | 'audience' | 'jwksUrl' | 'tokenHeader'>,
   keySource: JWTVerifyGetKey = createRemoteJWKSet(new URL(config.jwksUrl))
 ): TokenVerifier {
+  const taggedKeySource: JWTVerifyGetKey = async (header, input) => {
+    try {
+      return await keySource(header, input);
+    } catch (err) {
+      if (typeof err === 'object' && err !== null) {
+        (err as Record<symbol, unknown>)[FROM_KEY_SOURCE] = true;
+      }
+      throw err;
+    }
+  };
+
   return async (headerValue) => {
     // Early rejections log a reason only, never the header value.
     if (!headerValue) {
@@ -56,7 +76,7 @@ export function createTokenVerifier(
     }
 
     try {
-      await jwtVerify(token, keySource, {
+      await jwtVerify(token, taggedKeySource, {
         issuer: config.issuer,
         audience: config.audience,
         algorithms: ALLOWED_ALGORITHMS,
@@ -68,16 +88,27 @@ export function createTokenVerifier(
     } catch (err) {
       // The client only ever sees a bare 401, but operators need the reason.
       // Log the error class/code and failing claim only; never the token.
-      const e = err as { name?: string; code?: string; claim?: string; message?: string; cause?: { code?: string } };
-      // Key-retrieval failures (network, timeout, bad JWKS response) carry no
-      // token data, and are what an operator needs to debug a misconfigured
-      // JWKS URL, so these alone log the message and underlying cause.
-      const retrieval =
-        e.name === 'TypeError' || e.code === 'ERR_JWKS_TIMEOUT' || e.code === 'ERR_JOSE_GENERIC' || e.code === 'ERR_JWKS_INVALID';
+      const e = err as {
+        name?: string; code?: string; claim?: string; message?: string;
+        cause?: { code?: string | number; name?: string };
+        [FROM_KEY_SOURCE]?: boolean;
+      };
+      // Key-source failures (network, timeout, bad or rejected key set) are what
+      // an operator needs to debug a misconfigured JWKS URL, so these alone log
+      // message and cause. Requiring BOTH the tag and a known code keeps a future
+      // jose error from elsewhere in verification (which might embed header or
+      // claim data in its message) out of the log.
+      const keySourceError =
+        e[FROM_KEY_SOURCE] === true &&
+        ((e.name !== undefined && RETRIEVAL_NAMES.includes(e.name)) ||
+          (e.code !== undefined && RETRIEVAL_CODES.includes(e.code)));
       logger.warn(
         'Token rejected',
-        retrieval
-          ? { name: e.name, code: e.code, reason: 'jwks-unavailable', message: e.message, cause: e.cause?.code }
+        keySourceError
+          ? {
+              name: e.name, code: e.code, reason: 'key-source-error', message: e.message,
+              cause: e.cause?.code, causeName: e.cause?.name,
+            }
           : { name: e.name, code: e.code, claim: e.claim }
       );
       return false;
