@@ -48,7 +48,8 @@ export function createTokenVerifier(
     try {
       return await keySource(header, input);
     } catch (err) {
-      if (typeof err === 'object' && err !== null) {
+      // Frozen/sealed errors can't be tagged; they simply won't be trusted.
+      if (typeof err === 'object' && err !== null && Object.isExtensible(err)) {
         (err as Record<symbol, unknown>)[FROM_KEY_SOURCE] = true;
       }
       throw err;
@@ -88,7 +89,9 @@ export function createTokenVerifier(
     } catch (err) {
       // The client only ever sees a bare 401, but operators need the reason.
       // Log the error class/code and failing claim only; never the token.
-      const e = err as {
+      // A key source may throw anything, including null/undefined; treat
+      // non-objects as an unknown error rather than throwing out of the verifier.
+      const e = (typeof err === 'object' && err !== null ? err : {}) as {
         name?: string; code?: string; claim?: string; message?: string;
         cause?: { code?: string | number; name?: string };
         [FROM_KEY_SOURCE]?: boolean;

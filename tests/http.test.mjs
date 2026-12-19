@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
-import { generateKeyPair, exportJWK, createLocalJWKSet, SignJWT } from 'jose';
+import { generateKeyPair, exportJWK, createLocalJWKSet, createRemoteJWKSet, SignJWT } from 'jose';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { HttpConfigError, isHttpMode, loadHttpConfig } from '../dist/test-build/http/config.mjs';
 import { CLOCK_TOLERANCE_SECONDS, createTokenVerifier } from '../dist/test-build/http/auth.mjs';
@@ -555,24 +555,44 @@ test('a TypeError raised outside the key source does not get its message logged'
   assert.doesNotMatch(log, /"message"/);
 });
 
-test('a JWKS timeout logs the cause name', async () => {
-  // Simulated key source failing the way jose's timeout does (cause: DOMException).
-  const failing = async () => {
-    const err = new TypeError('fetch failed');
-    err.cause = { name: 'TimeoutError', code: 23 };
-    throw err;
-  };
+test('a real JWKS timeout logs ERR_JWKS_TIMEOUT with the cause name', async () => {
+  // A JWKS server that accepts the request and never answers; jose gives up after 200 ms.
+  const JWKS_TIMEOUT_MS = 200;
+  const log = await withJwksServer(
+    () => {},
+    async (jwksUrl) => {
+      const verify = createTokenVerifier(
+        { issuer: ISSUER, audience: AUDIENCE, jwksUrl, tokenHeader: TOKEN_HEADER },
+        createRemoteJWKSet(new URL(jwksUrl), { timeoutDuration: JWKS_TIMEOUT_MS })
+      );
+      return captureStderr(async () => verify(await sign()));
+    }
+  );
+  assert.match(log, /ERR_JWKS_TIMEOUT/);
+  assert.match(log, /key-source-error/);
+  assert.match(log, /"causeName": "TimeoutError"/);
+});
+
+test('a key source that throws null is a logged rejection, not a crash', async () => {
   const verify = createTokenVerifier(
     { issuer: ISSUER, audience: AUDIENCE, jwksUrl: validEnv.OF_MCP_AUTH_JWKS_URL, tokenHeader: TOKEN_HEADER },
-    failing
+    async () => { throw null; }
   );
-  const log = await captureStderr(async () => verify(await sign()));
-  assert.match(log, /"causeName": "TimeoutError"/);
+  let result;
+  const log = await captureStderr(async () => { result = await verify(await sign()); });
+  assert.equal(result, false);
+  assert.match(log, /Token rejected/);
+});
+
+test('the default-started server uses the production request timeouts', () => {
+  assert.equal(server.requestTimeout, 30000);
+  assert.equal(server.headersTimeout, 10000);
 });
 
 test('JWKS URL containing credentials is rejected', () => {
   assert.throws(() => loadHttpConfig({ ...validEnv, OF_MCP_AUTH_JWKS_URL: 'https://user:secret@issuer.example/certs' }), HttpConfigError);
   assert.throws(() => loadHttpConfig({ ...validEnv, OF_MCP_AUTH_JWKS_URL: 'https://user@issuer.example/certs' }), HttpConfigError);
+  assert.throws(() => loadHttpConfig({ ...validEnv, OF_MCP_AUTH_JWKS_URL: 'https://:secret@issuer.example/certs' }), HttpConfigError);
 });
 
 // --- request timeouts --------------------------------------------------------------
