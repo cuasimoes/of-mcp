@@ -67,6 +67,39 @@ Enhanced Model Context Protocol (MCP) server for OmniFocus featuring **project r
    claude mcp add omnifocus -- node "/path/to/of-mcp/dist/server.js"
    ```
 
+## 🌐 HTTP Transport (optional)
+
+By default of-mcp speaks MCP over stdio, exactly as before. To let remote agents (claude.ai, cloud sessions, scheduled tasks) reach OmniFocus, run it as a Streamable HTTP server on an always-on Mac that has OmniFocus open:
+
+```bash
+export OF_MCP_TRANSPORT=http          # or pass --http
+export OF_MCP_AUTH_ISSUER="https://<team>.cloudflareaccess.com"
+export OF_MCP_AUTH_AUDIENCE="<application audience tag>"
+export OF_MCP_AUTH_JWKS_URL="https://<team>.cloudflareaccess.com/cdn-cgi/access/certs"
+export OF_MCP_AUTH_HEADER="Cf-Access-Jwt-Assertion"
+node dist/server.js
+```
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `OF_MCP_TRANSPORT` | no | `stdio` | Set to `http` (or pass `--http`) to enable HTTP |
+| `OF_MCP_HTTP_HOST` | no | `127.0.0.1` | Bind address |
+| `OF_MCP_HTTP_PORT` | no | `8765` | Port |
+| `OF_MCP_HTTP_PATH` | no | `/mcp` | The only path served; everything else is 404 |
+| `OF_MCP_AUTH_ISSUER` | yes | | Expected `iss` claim |
+| `OF_MCP_AUTH_AUDIENCE` | yes | | Expected `aud` claim |
+| `OF_MCP_AUTH_JWKS_URL` | yes | | Where the issuer publishes its signing keys |
+| `OF_MCP_AUTH_HEADER` | yes | | Header carrying the token. `Authorization` expects `Bearer <token>`; any other name carries the raw token |
+
+**Security model**
+
+- Authentication happens at a gateway (e.g. Cloudflare Tunnel + Access), which forwards a signed JWT. of-mcp only validates it. Nothing is issuer-specific, so any OAuth issuer that publishes a JWKS works.
+- Every request must carry a token that verifies against the JWKS (asymmetric algorithms only; `none` and `HS*` are refused) with the configured issuer and audience, an `exp` claim, and valid `exp`/`nbf` (30 s clock tolerance). Anything else gets a bare `401`.
+- **HTTP mode refuses to start (exit 1) if any `OF_MCP_AUTH_*` setting is missing.** There is no unauthenticated mode.
+- The server binds to loopback by default. Put it behind a TLS-terminating tunnel; **never serve it as plain HTTP on a public interface**, and do not rely on the token alone over an untrusted network.
+- of-mcp exposes all its tools, including writes. If remote agents should only read, enforce a read-only tool allowlist at the gateway; of-mcp does not filter tools itself.
+- The transport is stateless (no `Mcp-Session-Id`): each POST is independent, `GET`/`DELETE` return 405.
+
 ## 📋 Requirements
 
 - **macOS 10.15+** - OmniFocus is macOS-only
