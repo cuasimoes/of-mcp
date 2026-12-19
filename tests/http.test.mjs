@@ -269,7 +269,7 @@ async function postOversized(token) {
   for (let attempt = 0; attempt < OVERSIZED_ATTEMPTS; attempt++) {
     const result = await new Promise((resolve) => {
       const req = http.request(
-        { host: url.hostname, port: url.port, path: url.pathname, method: 'POST', agent: false,
+        { host: url.hostname, port: url.port, path: url.pathname, method: 'POST', agent: new http.Agent({ keepAlive: true }),
           headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length, ...(token ? { [TOKEN_HEADER]: token } : {}) } },
         (res) => { res.resume(); resolve({ status: res.statusCode, connection: res.headers.connection }); }
       );
