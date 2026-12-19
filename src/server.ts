@@ -49,8 +49,15 @@ import * as editTagTool from './tools/definitions/editTag.js';
 import * as systemHealthTool from './tools/definitions/systemHealth.js';
 import * as completionStatsTool from './tools/definitions/completionStats.js';
 import { logger } from './utils/logger.js';
+import { HttpConfigError, isHttpMode, loadHttpConfig } from './http/config.js';
+import { createTokenVerifier } from './http/auth.js';
+import { startHttpServer } from './http/httpServer.js';
 
-// Create an MCP server
+// Build a fully-registered MCP server. A factory (rather than one module-level
+// instance) because stateless HTTP mode needs a fresh server per request: an
+// McpServer can only be connected to one transport at a time. The body is
+// deliberately not re-indented, to keep this diff reviewable.
+function createServer(): McpServer {
 const server = new McpServer({
   name: "OmniFocus MCP",
   version: pkg.version
@@ -283,19 +290,42 @@ server.tool(
   completionStatsTool.handler
 );
 
-// Start the MCP server
-const transport = new StdioServerTransport();
+return server;
+}
 
 logger.info(`OmniFocus MCP server v${pkg.version} starting`);
 
-// Use await with server.connect to ensure proper connection
-(async function() {
+let httpMode = false;
+try {
+  httpMode = isHttpMode(process.env, process.argv.slice(2));
+} catch (err) {
+  logger.error((err as Error).message);
+  process.exit(1);
+}
+
+if (httpMode) {
+  // Opt-in HTTP transport. Config errors exit non-zero before anything is
+  // bound: there is deliberately no unauthenticated fallback.
   try {
-    await server.connect(transport);
-    logger.info('MCP server connected');
+    const config = loadHttpConfig(process.env);
+    await startHttpServer(config, createServer, createTokenVerifier(config));
   } catch (err) {
-    logger.error('Failed to start MCP server', { error: (err as Error).message });
+    const message = err instanceof HttpConfigError ? err.message : `Failed to start HTTP server: ${(err as Error).message}`;
+    logger.error(message);
+    process.exit(1);
   }
-})();
+} else {
+  // Default: stdio, unchanged.
+  const transport = new StdioServerTransport();
+  // Use await with server.connect to ensure proper connection
+  (async function() {
+    try {
+      await createServer().connect(transport);
+      logger.info('MCP server connected');
+    } catch (err) {
+      logger.error('Failed to start MCP server', { error: (err as Error).message });
+    }
+  })();
+}
 
 // For a cleaner shutdown if the process is terminated

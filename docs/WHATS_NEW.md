@@ -1,6 +1,15 @@
-# OmniFocus MCP Server - What's New (v1.34.0)
+# OmniFocus MCP Server - What's New (v1.35.0)
 
 > Summary of changes from Sprints 1-10 for AI assistants using this MCP server.
+
+## v1.35.0 Optional HTTP transport with token validation (#31)
+
+of-mcp can now be served over Streamable HTTP so cloud agents can reach OmniFocus, in addition to the default stdio transport (which is unchanged). This changes nothing about the tools themselves.
+
+- Enable with `OF_MCP_TRANSPORT=http` (or `--http`). Binds to `127.0.0.1:8765`, serves only `/mcp`, stateless.
+- Every request needs a JWT verified against a configured issuer, audience and JWKS URL, read from a configured header (`OF_MCP_AUTH_ISSUER`, `OF_MCP_AUTH_AUDIENCE`, `OF_MCP_AUTH_JWKS_URL`, `OF_MCP_AUTH_HEADER`). Nothing is Cloudflare-specific.
+- HTTP mode exits with an error if any auth setting is missing; there is no unauthenticated mode.
+- See the README section "HTTP Transport" for the variables and the security model (loopback behind a TLS tunnel, read-only enforced at the gateway).
 
 ## v1.34.0 Tag resolution, honest write confirmations, and perspective rules (#5, #6, #7, #9, #10, #11, #12, #13, #14)
 
