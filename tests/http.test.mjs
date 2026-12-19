@@ -258,25 +258,61 @@ test('HS256 is rejected even if the JWKS publishes a symmetric key', async () =>
 
 const OVER_LIMIT_BYTES = 4 * 1024 * 1024 + 1024;
 
-// The server answers an over-limit upload and closes the socket without reading
-// the rest, so the client can lose the race and see a reset before the response.
-// Retry a few times; any response that does arrive must be the expected one.
+// Headers-only request: declares an over-limit Content-Length but never sends a
+// body. If the server tried to read/drain the body before answering, it would
+// wait forever and this times out; if it does not send Connection: close, the
+// socket would not be closed by the server. Deterministic, no large upload.
+const HEADERS_ONLY_TIMEOUT_MS = 2000;
+
+function headersOnly(path, method = 'POST') {
+  const url = new URL(`${baseUrl}${path}`);
+  return new Promise((resolve, reject) => {
+    const agent = new http.Agent({ keepAlive: true });
+    const req = http.request(
+      { host: url.hostname, port: url.port, path: url.pathname, method, agent,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': OVER_LIMIT_BYTES } },
+      (res) => {
+        res.resume();
+        const { statusCode } = res;
+        const connection = res.headers.connection;
+        res.socket.once('close', () => { agent.destroy(); resolve({ status: statusCode, connection, socketClosed: true }); });
+      }
+    );
+    req.setTimeout(HEADERS_ONLY_TIMEOUT_MS, () => { agent.destroy(); req.destroy(new Error('timed out waiting for the server to answer and close')); });
+    req.on('error', (err) => { agent.destroy(); reject(err); });
+    req.flushHeaders();
+  });
+}
+
+// For the authenticated 413 the server must read the body to find it is too
+// large, so a real over-limit upload is needed. The server closes the socket
+// without reading the rest, so the client can see a reset before the response:
+// retry a few times; any response that does arrive must be the expected one.
 const OVERSIZED_ATTEMPTS = 8;
 
 async function postOversized(token) {
   const url = new URL(`${baseUrl}${MCP_PATH}`);
   const payload = Buffer.alloc(OVER_LIMIT_BYTES, 'x');
   for (let attempt = 0; attempt < OVERSIZED_ATTEMPTS; attempt++) {
-    const result = await new Promise((resolve) => {
-      const req = http.request(
-        { host: url.hostname, port: url.port, path: url.pathname, method: 'POST', agent: new http.Agent({ keepAlive: true }),
-          headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length, ...(token ? { [TOKEN_HEADER]: token } : {}) } },
-        (res) => { res.resume(); resolve({ status: res.statusCode, connection: res.headers.connection }); }
-      );
-      req.on('error', () => resolve(null));
-      req.end(payload);
-    });
-    if (result) return result;
+    const agent = new http.Agent({ keepAlive: true });
+    try {
+      const result = await new Promise((resolve) => {
+        const req = http.request(
+          { host: url.hostname, port: url.port, path: url.pathname, method: 'POST', agent,
+            headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length, ...(token ? { [TOKEN_HEADER]: token } : {}) } },
+          (res) => {
+            res.on('error', () => {});
+            res.resume();
+            resolve({ status: res.statusCode, connection: res.headers.connection });
+          }
+        );
+        req.on('error', () => resolve(null));
+        req.end(payload);
+      });
+      if (result) return result;
+    } finally {
+      agent.destroy();
+    }
   }
   assert.fail('no response received to an over-limit upload');
 }
@@ -290,7 +326,8 @@ test('unauthenticated POST with an unparseable body is 401, not 400', async () =
 });
 
 test('unauthenticated POST over the body limit is 401, not 413', async () => {
-  assert.equal((await postOversized(undefined)).status, 401);
+  const res = await headersOnly(MCP_PATH);
+  assert.equal(res.status, 401);
 });
 
 test('authenticated POST over the body limit is 413 with Connection: close', async () => {
@@ -300,9 +337,17 @@ test('authenticated POST over the body limit is 413 with Connection: close', asy
 });
 
 test('401 responses carry Connection: close', async () => {
-  const res = await postOversized(undefined);
+  const res = await headersOnly(MCP_PATH);
   assert.equal(res.status, 401);
   assert.equal(res.connection, 'close');
+  assert.equal(res.socketClosed, true);
+});
+
+test('404 responses carry Connection: close', async () => {
+  const res = await headersOnly('/other');
+  assert.equal(res.status, 404);
+  assert.equal(res.connection, 'close');
+  assert.equal(res.socketClosed, true);
 });
 
 // --- clock tolerance boundary --------------------------------------------------
@@ -337,6 +382,20 @@ test('unrecognised OF_MCP_TRANSPORT value is an error, not a stdio fallback', ()
   assert.throws(() => isHttpMode({ OF_MCP_TRANSPORT: 'htpp' }, []), HttpConfigError);
   assert.equal(isHttpMode({ OF_MCP_TRANSPORT: '' }, []), false);
   assert.equal(isHttpMode({ OF_MCP_TRANSPORT: 'HTTP' }, []), true);
+});
+
+test('misspelled --http flags are errors, not a stdio fallback', () => {
+  for (const arg of ['--HTTP', '--http=true', '--https', '--Http']) {
+    assert.throws(() => isHttpMode({}, [arg]), HttpConfigError, arg);
+  }
+  assert.equal(isHttpMode({}, ['--other']), false);
+});
+
+test('server entrypoint exits non-zero on a misspelled --http flag', () => {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OF_MCP_')));
+  const result = spawnSync(process.execPath, ['dist/server-test.mjs', '--http=true'], { env, encoding: 'utf8', timeout: 20000 });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Unrecognised argument/);
 });
 
 test('OF_MCP_TRANSPORT=stdio together with --http is a conflict', () => {
@@ -413,4 +472,32 @@ test('binding to loopback logs no such warning', async () => {
   });
   await new Promise((resolve) => extra.close(resolve));
   assert.doesNotMatch(log, /non-loopback/);
+});
+
+test('an unreachable JWKS URL logs a safe cause, still without token data', async () => {
+  // A just-released loopback port: nothing listens, so fetch fails with ECONNREFUSED.
+  // (Not a low port like 1: fetch blocks those as "bad port" before connecting.)
+  const probe = http.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const deadPort = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const verify = createTokenVerifier({
+    issuer: ISSUER,
+    audience: AUDIENCE,
+    jwksUrl: `http://127.0.0.1:${deadPort}/certs`,
+    tokenHeader: TOKEN_HEADER,
+  });
+  const token = await sign();
+  const log = await captureStderr(() => verify(token));
+  assert.match(log, /jwks-unavailable/);
+  assert.match(log, /ECONNREFUSED/);
+  assert.ok(!log.includes(token));
+  assert.ok(!log.includes(token.split('.')[1]));
+  assert.ok(!log.includes('user@example.com'));
+});
+
+test('validation failures still log only name/code/claim, with no message or cause', async () => {
+  const log = await captureStderr(async () => post(MCP_PATH, await sign({ audience: 'someone-else' })));
+  assert.doesNotMatch(log, /jwks-unavailable/);
+  assert.doesNotMatch(log, /"message"/);
 });

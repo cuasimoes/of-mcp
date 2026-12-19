@@ -68,8 +68,18 @@ export function createTokenVerifier(
     } catch (err) {
       // The client only ever sees a bare 401, but operators need the reason.
       // Log the error class/code and failing claim only; never the token.
-      const e = err as { name?: string; code?: string; claim?: string };
-      logger.warn('Token rejected', { name: e.name, code: e.code, claim: e.claim });
+      const e = err as { name?: string; code?: string; claim?: string; message?: string; cause?: { code?: string } };
+      // Key-retrieval failures (network, timeout, bad JWKS response) carry no
+      // token data, and are what an operator needs to debug a misconfigured
+      // JWKS URL, so these alone log the message and underlying cause.
+      const retrieval =
+        e.name === 'TypeError' || e.code === 'ERR_JWKS_TIMEOUT' || e.code === 'ERR_JOSE_GENERIC' || e.code === 'ERR_JWKS_INVALID';
+      logger.warn(
+        'Token rejected',
+        retrieval
+          ? { name: e.name, code: e.code, reason: 'jwks-unavailable', message: e.message, cause: e.cause?.code }
+          : { name: e.name, code: e.code, claim: e.claim }
+      );
       return false;
     }
   };

@@ -63,6 +63,11 @@ export function isHttpMode(env: Env, argv: string[]): boolean {
   if (raw && raw !== TRANSPORT_HTTP && raw !== TRANSPORT_STDIO) {
     throw new HttpConfigError(`${ENV_TRANSPORT} must be "${TRANSPORT_STDIO}" or "${TRANSPORT_HTTP}", got "${raw}"`);
   }
+  // Typos like --HTTP or --http=true must not silently fall through to stdio.
+  const badFlag = argv.find((a) => a.toLowerCase().startsWith(HTTP_FLAG) && a !== HTTP_FLAG);
+  if (badFlag) {
+    throw new HttpConfigError(`Unrecognised argument "${badFlag}"; the flag is exactly ${HTTP_FLAG}`);
+  }
   if (raw === TRANSPORT_STDIO && argv.includes(HTTP_FLAG)) {
     throw new HttpConfigError(`${ENV_TRANSPORT}=${TRANSPORT_STDIO} conflicts with ${HTTP_FLAG}; use one or the other`);
   }

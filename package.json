@@ -18,7 +18,7 @@
     "dev": "tsc -w",
     "prepublishOnly": "npm run build",
     "test": "npm run test:unit",
-    "test:unit": "esbuild src/utils/dateUtils.ts --bundle --outfile=dist/test-build/dateUtils.mjs --format=esm --platform=node && esbuild src/utils/buildInfo.ts --bundle --outfile=dist/test-build/buildInfo.mjs --format=esm --platform=node && esbuild src/http/config.ts src/http/auth.ts src/http/httpServer.ts --bundle --outdir=dist/test-build/http --out-extension:.js=.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod && esbuild src/server.ts --bundle --outfile=dist/server-test.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod --external:jose && node --test tests/*.test.mjs"
+    "test:unit": "esbuild src/utils/dateUtils.ts --bundle --outfile=dist/test-build/dateUtils.mjs --format=esm --platform=node && esbuild src/utils/buildInfo.ts --bundle --outfile=dist/test-build/buildInfo.mjs --format=esm --platform=node && esbuild src/http/config.ts src/http/auth.ts src/http/httpServer.ts --bundle --outdir=dist/test-build/http --out-extension:.js=.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod && esbuild src/server.ts --bundle --outfile=dist/server-test.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod --external:jose && LOG_LEVEL=info node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",

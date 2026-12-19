@@ -59,7 +59,8 @@ export function startHttpServer(
     // Path check first so unknown paths reveal nothing (not even 401).
     const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
     if (pathname !== config.path) {
-      sendJson(res, 404, { error: 'Not Found' });
+      // Close for the same reason as the 401 below: the body is never read.
+      sendJson(res, 404, { error: 'Not Found' }, { Connection: 'close' });
       return;
     }
 
