@@ -1,7 +1,7 @@
 {
   "name": "of-mcp",
   "type": "module",
-  "version": "1.34.0",
+  "version": "1.35.0",
   "description": "MCP server for OmniFocus with batch operations, custom perspectives, hierarchical tasks, and comprehensive task management",
   "main": "dist/server.js",
   "bin": {
@@ -11,17 +11,18 @@
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist",
     "build": "npm run typecheck && npm run build:fast",
-    "build:fast": "npm run clean && esbuild src/server.ts --bundle --platform=node --outfile=dist/server.js --format=esm --external:@modelcontextprotocol/sdk --external:zod && npm run copy-files && chmod 755 dist/server.js && node scripts/write-build-info.mjs",
+    "build:fast": "npm run clean && esbuild src/server.ts --bundle --platform=node --outfile=dist/server.js --format=esm --external:@modelcontextprotocol/sdk --external:zod --external:jose && npm run copy-files && chmod 755 dist/server.js && node scripts/write-build-info.mjs",
     "build:tsc": "npm run clean && tsc && npm run copy-files && chmod 755 dist/server.js && node scripts/write-build-info.mjs",
     "copy-files": "mkdir -p dist/utils/omnifocusScripts/lib && cp src/utils/omnifocusScripts/*.js dist/utils/omnifocusScripts/ && cp src/utils/omnifocusScripts/lib/*.js dist/utils/omnifocusScripts/lib/",
     "start": "node dist/server.js",
     "dev": "tsc -w",
     "prepublishOnly": "npm run build",
     "test": "npm run test:unit",
-    "test:unit": "esbuild src/utils/dateUtils.ts --bundle --outfile=dist/test-build/dateUtils.mjs --format=esm --platform=node && esbuild src/utils/buildInfo.ts --bundle --outfile=dist/test-build/buildInfo.mjs --format=esm --platform=node && node --test tests/*.test.mjs"
+    "test:unit": "esbuild src/utils/dateUtils.ts --bundle --outfile=dist/test-build/dateUtils.mjs --format=esm --platform=node && esbuild src/utils/buildInfo.ts --bundle --outfile=dist/test-build/buildInfo.mjs --format=esm --platform=node && esbuild src/http/config.ts src/http/auth.ts src/http/httpServer.ts --bundle --outdir=dist/test-build/http --out-extension:.js=.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod && esbuild src/server.ts --bundle --outfile=dist/server-test.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod --external:jose && node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.8.0",
+    "jose": "^6.3.1",
     "zod": "^3.25.76"
   },
   "devDependencies": {

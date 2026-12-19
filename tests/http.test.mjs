@@ -1,0 +1,254 @@
+// Tests for the opt-in HTTP transport (issue #31): config validation, JWT
+// validation, and the real HTTP routing on an ephemeral port. They need neither
+// OmniFocus nor the network: tokens are signed with a key generated here and
+// verified against a local JWKS.
+//
+// Run via `npm test`, which esbuild-bundles src/http/*.ts to dist/test-build/http/.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { generateKeyPair, exportJWK, createLocalJWKSet, SignJWT } from 'jose';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { HttpConfigError, isHttpMode, loadHttpConfig } from '../dist/test-build/http/config.mjs';
+import { createTokenVerifier } from '../dist/test-build/http/auth.mjs';
+import { startHttpServer } from '../dist/test-build/http/httpServer.mjs';
+
+const ISSUER = 'https://team.example.cloudflareaccess.com';
+const AUDIENCE = 'test-audience-tag';
+const TOKEN_HEADER = 'cf-access-jwt-assertion';
+const KID = 'test-key';
+const MCP_PATH = '/mcp';
+
+const validEnv = {
+  OF_MCP_AUTH_ISSUER: ISSUER,
+  OF_MCP_AUTH_AUDIENCE: AUDIENCE,
+  OF_MCP_AUTH_JWKS_URL: 'https://team.example.cloudflareaccess.com/cdn-cgi/access/certs',
+  OF_MCP_AUTH_HEADER: 'Cf-Access-Jwt-Assertion',
+  OF_MCP_HTTP_PORT: '0',
+};
+
+let signingKey;
+let otherKey;
+let server;
+let baseUrl;
+
+async function sign({ key = signingKey, alg = 'RS256', issuer = ISSUER, audience = AUDIENCE, exp = '5m', nbf } = {}) {
+  let jwt = new SignJWT({ sub: 'user@example.com' })
+    .setProtectedHeader({ alg, kid: KID })
+    .setIssuedAt()
+    .setIssuer(issuer)
+    .setAudience(audience);
+  if (exp !== null) jwt = jwt.setExpirationTime(exp);
+  if (nbf !== undefined) jwt = jwt.setNotBefore(nbf);
+  return jwt.sign(key);
+}
+
+const b64url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+
+const initializeBody = {
+  jsonrpc: '2.0',
+  id: 1,
+  method: 'initialize',
+  params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+};
+
+function post(path, token, { header = TOKEN_HEADER, body = initializeBody } = {}) {
+  return fetch(`${baseUrl}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      ...(token ? { [header]: token } : {}),
+    },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+before(async () => {
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  signingKey = privateKey;
+  otherKey = (await generateKeyPair('RS256')).privateKey;
+  const jwk = { ...(await exportJWK(publicKey)), kid: KID, alg: 'RS256', use: 'sig' };
+
+  const config = loadHttpConfig(validEnv);
+  const verify = createTokenVerifier(config, createLocalJWKSet({ keys: [jwk] }));
+  server = await startHttpServer(config, () => new McpServer({ name: 'test', version: '0.0.0' }), verify);
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(() => new Promise((resolve) => server.close(resolve)));
+
+// --- token acceptance / rejection over real HTTP ---------------------------
+
+test('valid token is accepted and reaches the MCP handler', async () => {
+  const res = await post(MCP_PATH, await sign());
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.result.serverInfo.name, 'test');
+});
+
+test('missing token is rejected with 401', async () => {
+  const res = await post(MCP_PATH, undefined);
+  assert.equal(res.status, 401);
+});
+
+test('malformed token is rejected with 401', async () => {
+  assert.equal((await post(MCP_PATH, 'not-a-jwt')).status, 401);
+});
+
+test('token signed by a different key is rejected', async () => {
+  assert.equal((await post(MCP_PATH, await sign({ key: otherKey }))).status, 401);
+});
+
+test('expired token is rejected', async () => {
+  // Well outside the clock tolerance.
+  const token = await sign({ exp: Math.floor(Date.now() / 1000) - 3600 });
+  assert.equal((await post(MCP_PATH, token)).status, 401);
+});
+
+test('not-yet-valid token is rejected', async () => {
+  const token = await sign({ nbf: Math.floor(Date.now() / 1000) + 3600 });
+  assert.equal((await post(MCP_PATH, token)).status, 401);
+});
+
+test('wrong issuer is rejected', async () => {
+  assert.equal((await post(MCP_PATH, await sign({ issuer: 'https://evil.example' }))).status, 401);
+});
+
+test('wrong audience is rejected', async () => {
+  assert.equal((await post(MCP_PATH, await sign({ audience: 'someone-else' }))).status, 401);
+});
+
+test('token without an expiry is rejected', async () => {
+  assert.equal((await post(MCP_PATH, await sign({ exp: null }))).status, 401);
+});
+
+test('unsigned (alg none) token is rejected', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const token = `${b64url({ alg: 'none', typ: 'JWT' })}.${b64url({ iss: ISSUER, aud: AUDIENCE, exp: now + 300 })}.`;
+  assert.equal((await post(MCP_PATH, token)).status, 401);
+});
+
+test('HS256 token is rejected (algorithm confusion)', async () => {
+  const secret = new TextEncoder().encode('a-shared-secret-of-sufficient-length-0123');
+  const token = await sign({ key: secret, alg: 'HS256' });
+  assert.equal((await post(MCP_PATH, token)).status, 401);
+});
+
+test('valid token in the wrong header is rejected', async () => {
+  const token = await sign();
+  assert.equal((await post(MCP_PATH, token, { header: 'x-some-other-header' })).status, 401);
+  assert.equal((await post(MCP_PATH, `Bearer ${token}`, { header: 'authorization' })).status, 401);
+});
+
+test('401 body leaks no detail about why', async () => {
+  const res = await post(MCP_PATH, await sign({ audience: 'someone-else' }));
+  assert.deepEqual(await res.json(), { error: 'Unauthorized' });
+});
+
+// --- routing ----------------------------------------------------------------
+
+test('non-MCP path returns 404, even with a valid token', async () => {
+  const token = await sign();
+  assert.equal((await post('/other', token)).status, 404);
+  assert.equal((await post('/', token)).status, 404);
+});
+
+test('non-MCP path returns 404 without a token (no auth oracle)', async () => {
+  assert.equal((await post('/health', undefined)).status, 404);
+});
+
+test('GET on the MCP path is 405 for an authenticated caller', async () => {
+  const res = await fetch(`${baseUrl}${MCP_PATH}`, { headers: { [TOKEN_HEADER]: await sign() } });
+  assert.equal(res.status, 405);
+});
+
+test('invalid JSON body is 400', async () => {
+  assert.equal((await post(MCP_PATH, await sign(), { body: '{not json' })).status, 400);
+});
+
+// --- Authorization: Bearer header mode ---------------------------------------
+
+test('authorization header mode requires the Bearer scheme', async () => {
+  const { publicKey, privateKey } = await generateKeyPair('ES256');
+  const jwk = { ...(await exportJWK(publicKey)), kid: KID, alg: 'ES256' };
+  const verify = createTokenVerifier(
+    { issuer: ISSUER, audience: AUDIENCE, jwksUrl: validEnv.OF_MCP_AUTH_JWKS_URL, tokenHeader: 'authorization' },
+    createLocalJWKSet({ keys: [jwk] })
+  );
+  const token = await sign({ key: privateKey, alg: 'ES256' });
+  assert.equal(await verify(`Bearer ${token}`), true);
+  assert.equal(await verify(`bearer ${token}`), true);
+  assert.equal(await verify(token), false);
+  assert.equal(await verify(`Basic ${token}`), false);
+  assert.equal(await verify('Bearer '), false);
+});
+
+// --- config: refuses to start without complete auth ---------------------------
+
+for (const name of [
+  'OF_MCP_AUTH_ISSUER',
+  'OF_MCP_AUTH_AUDIENCE',
+  'OF_MCP_AUTH_JWKS_URL',
+  'OF_MCP_AUTH_HEADER',
+]) {
+  test(`config refuses to load without ${name}`, () => {
+    const env = { ...validEnv, [name]: undefined };
+    assert.throws(() => loadHttpConfig(env), (err) => err instanceof HttpConfigError && err.message.includes(name));
+    assert.throws(() => loadHttpConfig({ ...validEnv, [name]: '  ' }), HttpConfigError);
+  });
+}
+
+test('config rejects an invalid JWKS URL, port and path', () => {
+  assert.throws(() => loadHttpConfig({ ...validEnv, OF_MCP_AUTH_JWKS_URL: 'nope' }), HttpConfigError);
+  assert.throws(() => loadHttpConfig({ ...validEnv, OF_MCP_HTTP_PORT: 'abc' }), HttpConfigError);
+  assert.throws(() => loadHttpConfig({ ...validEnv, OF_MCP_HTTP_PORT: '70000' }), HttpConfigError);
+  assert.throws(() => loadHttpConfig({ ...validEnv, OF_MCP_HTTP_PATH: 'mcp' }), HttpConfigError);
+});
+
+test('config defaults to loopback and lower-cases the header name', () => {
+  const config = loadHttpConfig({ ...validEnv, OF_MCP_HTTP_PORT: undefined });
+  assert.equal(config.host, '127.0.0.1');
+  assert.equal(config.port, 8765);
+  assert.equal(config.path, '/mcp');
+  assert.equal(config.tokenHeader, 'cf-access-jwt-assertion');
+});
+
+test('HTTP mode is opt-in via env or flag; stdio is the default', () => {
+  assert.equal(isHttpMode({}, []), false);
+  assert.equal(isHttpMode({ OF_MCP_TRANSPORT: 'stdio' }, []), false);
+  assert.equal(isHttpMode({ OF_MCP_TRANSPORT: 'http' }, []), true);
+  assert.equal(isHttpMode({}, ['--http']), true);
+});
+
+// --- process level: the real entrypoint refuses to start --------------------
+
+test('server entrypoint exits non-zero in HTTP mode with incomplete auth config', () => {
+  // Strip every OF_MCP_ variable so the host environment cannot complete the config.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OF_MCP_')));
+  const result = spawnSync(process.execPath, ['dist/server-test.mjs', '--http'], {
+    env,
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Refusing to start without authentication/);
+});
+
+test('HS256 is rejected even if the JWKS publishes a symmetric key', async () => {
+  // Note: jose's JWKS resolver itself ignores oct keys, so this passes even with
+  // the allow-list removed (mutation-checked); the allow-list is defence in depth.
+  const secret = new TextEncoder().encode('a-shared-secret-of-sufficient-length-0123');
+  const octJwk = { kty: 'oct', k: Buffer.from(secret).toString('base64url'), kid: 'sym', alg: 'HS256' };
+  const verify = createTokenVerifier(
+    { issuer: ISSUER, audience: AUDIENCE, jwksUrl: validEnv.OF_MCP_AUTH_JWKS_URL, tokenHeader: TOKEN_HEADER },
+    createLocalJWKSet({ keys: [octJwk] })
+  );
+  const token = await new SignJWT({})
+    .setProtectedHeader({ alg: 'HS256', kid: 'sym' })
+    .setIssuer(ISSUER)
+    .setAudience(AUDIENCE)
+    .setExpirationTime('5m')
+    .sign(secret);
+  assert.equal(await verify(token), false);
+});
