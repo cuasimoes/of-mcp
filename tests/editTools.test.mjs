@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runScript, folder, TASK_STATUS, FOLDER_STATUS } from './helpers/omnijsHarness.mjs';
+import { runScript, folder, tagClass, TASK_STATUS, FOLDER_STATUS } from './helpers/omnijsHarness.mjs';
 
 // Shared across tests: no script under test changes a folder, so don't
 // mutate them in a test.
@@ -127,6 +127,31 @@ for (const { label, script, wrap, unwrap } of EDIT_TOOLS) {
     assert.equal(project.name, 'Old name');
     assert.deepEqual(created, []);
     assert.deepEqual(moves, []);
+  });
+
+  // addTags creates a tag it can't find, so the folder check has to run
+  // before tag resolution, or a failed edit leaves a new tag behind (#34).
+  test(`${label}: an ambiguous newFolderName fails before addTags creates a tag`, () => {
+    const { project, created, moves, globals } = freshWorld();
+    const Tag = tagClass([]);
+    globals.Tag = Tag;
+    const result = edit({ newFolderName: 'Archive', addTags: ['SMOKE-34-new-tag'] }, globals);
+    assert.equal(result.success, false);
+    assert.equal(result.error, AMBIGUOUS);
+    assert.deepEqual(Tag.created, []);
+    assert.equal(project.name, 'Old name');
+    assert.deepEqual(created, []);
+    assert.deepEqual(moves, []);
+
+    // Control: with a folder that resolves, the same addTags does create the
+    // tag, so the empty Tag.created above isn't the stand-in failing to record.
+    const control = freshWorld();
+    const ControlTag = tagClass([]);
+    control.globals.Tag = ControlTag;
+    control.project.addTag = () => {};
+    const ok = edit({ newFolderName: 'Clients > Archive', addTags: ['SMOKE-34-new-tag'] }, control.globals);
+    assert.equal(ok.success, true);
+    assert.deepEqual(ControlTag.created, ['SMOKE-34-new-tag']);
   });
 }
 

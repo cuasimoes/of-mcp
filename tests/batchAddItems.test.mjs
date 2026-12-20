@@ -175,6 +175,31 @@ test('task: the result says where the task landed, read back from it', () => {
   assert.deepEqual(resultFor(reply, 'SMOKE-in-inbox').location, { type: 'inbox' });
 });
 
+test('task: a location that cannot be read once the task exists leaves it out, and the item still succeeds (#34)', () => {
+  const world = freshWorld();
+  const RealTask = world.globals.Task;
+  world.globals.Task = function (name, position) {
+    const task = new RealTask(name, position);
+    if (name === 'SMOKE-34-unreadable') {
+      Object.defineProperty(task, 'parent', { get() { throw new Error('parent unreadable'); } });
+    }
+    return task;
+  };
+  world.globals.Task.Status = TASK_STATUS;
+  world.globals.Task.byIdentifier = () => null;
+  const reply = runScript('batchAddItems.js', { items: [
+    { type: 'task', name: 'SMOKE-34-unreadable', tempId: 'tmp-1' },
+    { type: 'task', name: 'SMOKE-34-next' },
+  ] }, world.globals);
+  const broken = resultFor(reply, 'SMOKE-34-unreadable');
+  assert.equal(broken.success, true);
+  assert.equal(broken.id, 'new-SMOKE-34-unreadable');
+  assert.equal(broken.tempId, 'tmp-1');
+  assert.equal('location' in broken, false);
+  assert.equal(resultFor(reply, 'SMOKE-34-next').success, true);
+  assert.equal(world.created.length, 2);
+});
+
 test('an unresolvable tag path fails that item alone, with nothing created for it', () => {
   const world = freshWorld();
   const reply = runScript('batchAddItems.js', { items: [

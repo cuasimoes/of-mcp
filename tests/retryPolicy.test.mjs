@@ -217,10 +217,11 @@ test('every OmniJS script on disk is classified, and every entry has a file', ()
 });
 
 // A heuristic, not a proof: it catches constructor and method mutations, and
-// misses writes made by plain property assignment (editTag.js is exactly that).
-// Classification is still a deliberate decision; this only stops the obvious
-// mistake.
-const MUTATIONS = /new (Task|Project|Folder|Tag)\(|deleteObject|markComplete|markIncomplete|markDropped|moveSections|moveTasks|markReviewed|document\.focus\s*=/;
+// misses writes made by plain property assignment alone. This fork's
+// editTag.js renames by assignment but reparents with moveTags(), so it is
+// caught by the moveTags term. Classification is still a deliberate decision;
+// this only stops the obvious mistake.
+const MUTATIONS = /new (Task|Project|Folder|Tag)\(|deleteObject|markComplete|markIncomplete|markDropped|moveSections|moveTasks|moveTags|duplicateTasks|duplicateSections|\.addTag\(|\.removeTag\(|\.moveTo\(|markReviewed|document\.focus\s*=/;
 
 function looksLikeAMutation(name) {
   const source = readFileSync(join(SCRIPTS_DIR, name), 'utf8');

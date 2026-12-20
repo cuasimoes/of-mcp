@@ -225,6 +225,41 @@ test('a subtask whose move throws and whose location then cannot be read is stil
     ['Could not move the task under its parent task, so it is in the inbox: Error: move rejected']);
 });
 
+// Wrap the world's Task so `breakIt` can make each new task fail on a later
+// read or write, as an OmniJS proxy might once the task exists.
+function breakNewTasks(world, breakIt) {
+  const RealTask = world.globals.Task;
+  function Task(...args) {
+    RealTask.apply(this, args);
+    breakIt(this);
+  }
+  Object.assign(Task, RealTask);
+  world.globals.Task = Task;
+}
+
+test('a tag whose addTag throws once the task exists is named in a warning, and the add still succeeds (#34)', () => {
+  const world = recordingWorld();
+  breakNewTasks(world, (task) => { task.addTag = () => { throw new Error('addTag rejected'); }; });
+  const result = runScript('addTask.js', { name: 'SMOKE-34-task', tags: ['SMOKE-164-Tag'] }, world.globals);
+  assert.equal(result.success, true);
+  assert.equal(world.created.length, 1);
+  assert.equal(result.taskId, 'new-SMOKE-34-task');
+  assert.deepEqual(result.tags, []);
+  assert.deepEqual(result.warnings, ['Could not add tag "SMOKE-164-Tag": Error: addTag rejected']);
+});
+
+test('a task whose ID cannot be read once it exists is still reported created, without an ID (#34)', () => {
+  const world = recordingWorld();
+  breakNewTasks(world, (task) => {
+    Object.defineProperty(task, 'id', { get() { throw new Error('id unreadable'); } });
+  });
+  const result = runScript('addTask.js', { name: 'SMOKE-34-task' }, world.globals);
+  assert.equal(result.success, true);
+  assert.equal(world.created.length, 1);
+  assert.equal(result.taskId, undefined);
+  assert.equal(result.name, 'SMOKE-34-task');
+});
+
 // This fork's tag resolver on the add path: an entry is a tag ID, a
 // "Parent > Child" path or an active tag's name, and the add tools never
 // create a tag (upstream #164). Stand-ins: SMOKE-parent > SMOKE-child, and a

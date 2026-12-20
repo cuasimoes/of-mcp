@@ -65,12 +65,13 @@ test('a write that fails before osascript starts is still a clean failure', asyn
   );
 });
 
-// End to end through the real child process, with a stand-in `osascript` put
-// first on PATH, so nothing reaches OmniFocus. The stand-in counts its runs and
+// End to end through the real child process, with a stand-in `osascript` as
+// the only thing on PATH, so nothing reaches OmniFocus. The stand-in counts its runs and
 // fails the way an unavailable OmniFocus does: an error that is retryable on
 // its own, so only the dispatch rule can stop the retries (issue #154).
 test('a write that fails after osascript starts runs once and says it may have landed', async () => {
   const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { createAppUnavailableError } = await import('../dist/test-build/errors.mjs');
@@ -84,9 +85,19 @@ test('a write that fails after osascript starts runs once and says it may have l
     `#!/bin/sh\necho run >> "${runs}"\necho "execution error: Application isn't running. (-600)" >&2\nexit 1\n`,
     { mode: 0o755 }
   );
+  // PATH holds the stand-in's directory and nothing else, so the real
+  // /usr/bin/osascript can't be found even if the stand-in were missing. exec()
+  // runs its command through /bin/sh by absolute path, and the stand-in uses
+  // only shell builtins, so nothing else needs PATH.
   const savedPath = process.env.PATH;
-  process.env.PATH = `${dir}:${savedPath}`;
+  process.env.PATH = dir;
   try {
+    // Before anything is dispatched, check the shell resolves `osascript` to
+    // the stand-in. If it didn't, the call below would run a real add_folder.
+    const resolved = execFileSync('/bin/sh', ['-c', 'command -v osascript'], { env: { PATH: dir } })
+      .toString().trim();
+    assert.equal(resolved, join(dir, 'osascript'), 'osascript does not resolve to the stand-in; refusing to dispatch');
+
     await assert.rejects(
       executeOmniFocusScript('@addFolder.js', { name: 'SMOKE-154-folder' }),
       (error) => {
@@ -96,7 +107,8 @@ test('a write that fails after osascript starts runs once and says it may have l
         return true;
       }
     );
-    assert.equal(readFileSync(runs, 'utf8').trim().split('\n').length, 1, 'the write was run more than once');
+    // Exactly one run: not zero (the stand-in never ran) and not more (a retry)
+    assert.equal(readFileSync(runs, 'utf8'), 'run\n', 'the stand-in should have run exactly once');
   } finally {
     process.env.PATH = savedPath;
     rmSync(dir, { recursive: true, force: true });
