@@ -1,6 +1,79 @@
-# OmniFocus MCP Server - What's New (v1.35.0)
+# OmniFocus MCP Server - What's New (v2.0.0)
 
 > Summary of changes from Sprints 1-10 for AI assistants using this MCP server.
+
+## v2.0.0 Write-safety fixes ported from upstream (#34)
+
+A port of upstream's ([mojenmojen/of-mcp](https://github.com/mojenmojen/of-mcp)) write-safety fixes, ahead of exposing write tools to remote agents, whose calls are slower and more likely to be retried. Each section names the upstream release and issue it was ported from; those issue numbers are upstream's, not this repo's. Upstream's #139 (dates shown with their time) is not included; it goes with #33.
+
+**This is a breaking change**, hence the major version: a folder name or project name shared by several items no longer silently resolves to one of them, and the add tools no longer create tags.
+
+### A write is never retried once it has been sent to OmniFocus (upstream v2.1.0, their #154 and #152)
+
+Killing the `osascript` subprocess after 30 seconds does not cancel the script already running inside OmniFocus, so a retried write could land twice (upstream saw one `add_folder` call create four folders). Every OmniJS script is now listed as a read or a write. A write that fails after `osascript` has started is not retried, whatever the error, and the reply warns that the change may have landed:
+
+> Script execution timed out after 30 seconds. The change may still have been applied.
+
+Any other failure after dispatch, such as output that won't parse, keeps its own first line and gets the same caveat. A failure before `osascript` starts is still a clean failure and is retried where the error allows. Reads are retried as before, apart from `diagnose_connection` and `get_custom_perspective_tasks`, which aren't repeated.
+
+Also from this release: script failures show their message instead of `[object Object]`; `diagnose_connection` gives its specific timeout, permission and not-running advice again; and two calls in the same millisecond can no longer run each other's script.
+
+Affected tools, all of which write: `add_folder`, `add_project`, `add_omnifocus_task`, `edit_item`, `edit_tag`, `remove_item`, `duplicate_project`, `batch_add_items`, `batch_edit_items`, `batch_remove_items`, `batch_mark_reviewed`.
+
+### Ambiguous folder names fail instead of taking the first match (upstream v2.0.0, their #132 and #147)
+
+A folder name or path (`folderName`, `newFolderName`, `parentFolderName`) that matches more than one folder now fails, naming every candidate by its full path and ID:
+
+> Folder name "Archive" is ambiguous - 2 folders match: "Clients > Archive" (id: abc123), "Archive" (id: def456). Use the full "Parent > Child" path, or pass folderId.
+
+The error names the calling tool's ID parameter (`folderId`, `newFolderId` or `parentFolderId`). A dropped candidate, or one inside a dropped folder, is marked as such. `edit_item` and `batch_edit_items` check the folder before changing anything else, and never create a folder for an ambiguous name. A `"Parent > Child"` path whose folder chain can't be read now fails loudly rather than skipping that folder. `list_projects` errors are flagged as errors.
+
+Affected tools: `add_project`, `add_folder`, `batch_add_items`, `edit_item`, `batch_edit_items`, `duplicate_project`, `list_projects`, `get_folder_by_id`.
+
+### Duplicate project names resolve the same way in every tool (upstream v3.0.0, their #149 and #150)
+
+Tools that looked a project up by name used to disagree: some took the first match, some the last, so a remove by name could delete a different copy than the one a read showed. Every project-name lookup now follows one rule:
+
+1. A name that matches exactly one project resolves to it, whatever its status.
+2. When several share the name, the single live one is used: Active or On Hold, with no dropped folder above it.
+3. Otherwise the call fails and lists every candidate with its folder path, ID and status. Pass the ID the error names.
+
+So a remove by a name shared by an Active project and its Completed copy removes the Active one, and with two live copies it fails and lists both. A removal by a shared name says which project went and how many of that name remain:
+
+> ✅ Project "SMOKE-dup" (id: abc123, Active) removed successfully. 1 other project named "SMOKE-dup" remains.
+
+`remove_item` now matches project names regardless of case, as `batch_remove_items` already did.
+
+Affected tools: `add_omnifocus_task`, `batch_add_items`, `get_project_by_id`, `search_tasks`, `duplicate_project`, `edit_item`, `batch_edit_items`, `remove_item`, `batch_remove_items`, `batch_mark_reviewed`.
+
+### `repeatFrom: "due"` keeps a fixed schedule (upstream v2.1.5, their #162)
+
+A repeating task created or edited with `repeatFrom: "due"`, or with no `repeatFrom`, is now saved as a fixed schedule that repeats regularly from the due date. Before, OmniFocus saved it as "due again after completion", so the due date drifted to the completion day every cycle. On OmniFocus 4.7 and later the rule is built with `RepetitionScheduleType.Regularly`; on earlier versions with the older fixed method, which upstream hasn't tested on a real OmniFocus. Existing tasks don't change until their rule is set again. `repeatFrom: "completion"` is unchanged.
+
+Affected tools: `add_omnifocus_task`, `edit_item`, `batch_edit_items`.
+
+### A batch in which every item fails shows each item's error (upstream v2.1.4, their #146)
+
+`batch_add_items`, `batch_edit_items` and `batch_remove_items` used to answer `Failed to process batch …: undefined` when every item failed. They now list every item with its own error, under a header that says nothing succeeded, marked as an error. That matters most for the ambiguity errors above, whose candidate IDs were hidden.
+
+### The add tools report what they applied (upstream v3.0.1, their #164; with v2.1.2 and v2.1.3, their #157 and #151)
+
+- **A date that isn't a real date fails the add with nothing created.** `dueDate: "2026-13-45"` used to roll forward to February 2027; now the call fails, naming the argument: `dueDate "2026-13-45" is not a valid date; use YYYY-MM-DD or a full ISO date`. In `batch_add_items` only that item fails (and any item created under it with `parentTempId`).
+- **Once the item exists, a later failure is reported as success, with its ID and a warning.** A property write that throws is skipped and named, for example `⚠️ Could not set dueDate: …`, and the rest still apply, so a caller isn't invited to retry and duplicate the item. A subtask that can't be moved under its parent stays in the inbox, and the reply says so.
+- **Replies describe what OmniFocus applied.** The tags listed are the ones added; "repeating" appears only when a rule was set; a date only when it was set. `add_omnifocus_task` and `add_project` read back where the item landed (`add_project` now names the folder by its full path and ID even when only `folderId` was passed), and each `batch_add_items` task line names where that task landed, read back the same way.
+- **The add tools never create tags.** Tag entries still resolve by tag ID, `"Parent > Child"` path or active name. A name that matches no active tag is left off the item and named in a warning, so a mistyped name doesn't leave a stray tag:
+
+  > ⚠️ No tag named "SMOKE-missing", so it wasn't applied
+
+  An ID or path that resolves to nothing still fails the add before anything is created. `edit_item` and `batch_edit_items` still create a missing tag and report it.
+
+Affected tools: `add_omnifocus_task`, `add_project`, `batch_add_items`.
+
+### Testing
+
+`npm test` now includes upstream's OmniFocus-free harness (`tests/helpers/omnijsHarness.mjs`), which runs each OmniJS script in `node:vm` with stand-in OmniFocus globals, and the script-level and shared-helper suites that use it. It fails if an OmniJS script is listed as neither a read nor a write. An end-to-end test runs a failing write through `executeOmniFocusScript` against a stand-in `osascript` and checks it ran once.
+
+---
 
 ## v1.35.0 Optional HTTP transport with token validation (#31)
 
@@ -23,9 +96,9 @@ A backlog sweep of seven fixes. The theme is **write confirmations that describe
 2. **`"Parent > Child"` path** — walked from the top level, effectively-active tags only
 3. **Plain name** — effectively-active tags only, case-insensitive
 
-Previously an ID or a path was taken as a *literal tag name*, so `addTags: ["Action > Training"]` created a tag actually named `Action > Training`. An unresolvable ID or path is now an error instead.
+Previously an ID or a path was taken as a *literal tag name*, so `addTags: ["Work > Errands"]` created a tag actually named `Work > Errands`. An unresolvable ID or path is now an error instead.
 
-**Dropped tags are no longer reused.** Matching uses `effectiveActive`, so a tag whose *parent* is dropped no longer matches by name — the case that caused tasks to silently land on a retired `Akamai > Training`. When a name collides with a dropped tag, a new active tag is created and the collision is reported as a warning.
+**Dropped tags are no longer reused.** Matching uses `effectiveActive`, so a tag whose *parent* is dropped no longer matches by name — the case that caused tasks to silently land on a retired tag under a dropped parent. When a name collides with a dropped tag, a new active tag is created and the collision is reported as a warning.
 
 **Ambiguity is now reported.** When a plain name matches more than one tag, all candidates are listed by full path and the chosen one is named; `get_tasks_by_tag` returns tasks from every matching tag and says the name was ambiguous. Pass a path or an ID to target one specifically.
 

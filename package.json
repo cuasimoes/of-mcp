@@ -1,7 +1,7 @@
 {
   "name": "of-mcp",
   "type": "module",
-  "version": "1.35.0",
+  "version": "2.0.0",
   "description": "MCP server for OmniFocus with batch operations, custom perspectives, hierarchical tasks, and comprehensive task management",
   "main": "dist/server.js",
   "bin": {
@@ -18,7 +18,7 @@
     "dev": "tsc -w",
     "prepublishOnly": "npm run build",
     "test": "npm run test:unit",
-    "test:unit": "esbuild src/utils/dateUtils.ts --bundle --outfile=dist/test-build/dateUtils.mjs --format=esm --platform=node && esbuild src/utils/buildInfo.ts --bundle --outfile=dist/test-build/buildInfo.mjs --format=esm --platform=node && esbuild src/http/config.ts src/http/auth.ts src/http/httpServer.ts --bundle --outdir=dist/test-build/http --out-extension:.js=.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod && esbuild src/server.ts --bundle --outfile=dist/server-test.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod --external:jose && LOG_LEVEL=info node --test --test-timeout=30000 tests/*.test.mjs"
+    "test:unit": "esbuild src/utils/dateUtils.ts src/utils/buildInfo.ts src/utils/errors.ts src/utils/retryPolicy.ts src/utils/scriptExecution.ts src/utils/batchReply.ts src/utils/taskLocation.ts src/utils/projectLocation.ts src/utils/addReply.ts --bundle --outdir=dist/test-build --out-extension:.js=.mjs --format=esm --platform=node && esbuild src/http/config.ts src/http/auth.ts src/http/httpServer.ts --bundle --outdir=dist/test-build/http --out-extension:.js=.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod && esbuild src/server.ts --bundle --outfile=dist/server-test.mjs --format=esm --platform=node --external:@modelcontextprotocol/sdk --external:zod --external:jose && LOG_LEVEL=info node --test --test-timeout=30000 tests/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",

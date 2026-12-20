@@ -8,11 +8,11 @@ export const schema = z.object({
   sourceProjectId: z.string().optional()
     .describe("ID of project to duplicate"),
   sourceProjectName: z.string().optional()
-    .describe("Name of project to duplicate (if ID not provided)"),
+    .describe("Name of project to duplicate (if ID not provided). A name shared by several projects resolves to the single active or on-hold one outside a dropped folder; otherwise the call fails and the error lists every candidate's ID, to pass as sourceProjectId"),
   newName: z.string()
     .describe("Name for the duplicated project"),
   folderName: z.string().optional()
-    .describe("Folder to place the new project in"),
+    .describe("Name or \"Parent > Child\" path of the folder to place the new project in. If it matches more than one folder, the call fails and lists each candidate's path and ID; pass folderId to choose one."),
   folderId: z.string().optional()
     .describe("Folder ID to place the new project in"),
   resetDates: z.boolean().optional().default(true)

@@ -53,11 +53,11 @@ async function run() {
   check('single: getTaskById confirms project', fetched.success && fetched.task?.projectId === projectId,
     fetched.success ? `projectName=${fetched.task?.projectName}` : fetched.error);
 
-  // 2. Primitive exposes the resolved container
+  // 2. Primitive exposes where the task landed, read back from it (2.0.0)
   const prim = await addOmniFocusTask({ name: `${TASK_PREFIX} primitive`, projectId });
   if (prim.taskId) createdTaskIds.push(prim.taskId);
-  check('primitive: returns container', prim.container?.type === 'project' && prim.container?.name === PROJECT_NAME,
-    JSON.stringify(prim.container ?? null));
+  check('primitive: returns location', prim.location?.type === 'project' && prim.location?.name === PROJECT_NAME,
+    JSON.stringify(prim.location ?? null));
 
   // 3. No location args → inbox
   const inboxRes = await addTaskHandler({ name: `${TASK_PREFIX} inbox` }, {});
@@ -72,7 +72,7 @@ async function run() {
   console.log(`  response: ${parentText}`);
   createdTaskIds.push(...scrapeIds(parentText));
   check('subtask: response names parent with id',
-    parentText.includes(`as a subtask of "${TASK_PREFIX} single" (id ${singleId})`), parentText);
+    parentText.includes(`as a subtask of "${TASK_PREFIX} single" (id: ${singleId})`), parentText);
 
   // 5. Batch add: projectId item names the project; bare item says inbox
   const batch = await batchAddHandler({ items: [

@@ -47,7 +47,7 @@ Enhanced Model Context Protocol (MCP) server for OmniFocus featuring **project r
 - **🔗 Consistent ID Support** - All tools accept both IDs and names (IDs take priority for reliability)
 - **🔄 Full CRUD Operations** - Create, read, update, delete tasks, projects, and folders
 - **📅 Time Management** - Due dates, defer dates, planned dates, creation dates (displayed in all task outputs), estimates, and scheduling
-- **🏷️ Advanced Tagging** - Multi-tag filtering with any/all matching, exact/partial search, and auto-creation of missing tags
+- **🏷️ Advanced Tagging** - Multi-tag filtering with any/all matching, exact/partial search, and auto-creation of missing tags by the edit tools (`edit_item`, `batch_edit_items`); the add tools skip a tag that doesn't exist and name it in the reply
 - **🤖 AI Integration** - Seamless Claude AI integration for intelligent workflows
 
 ## 📦 Installation
@@ -188,11 +188,16 @@ get_folder_by_id { "folderName": "Personal > Areas" }
 # Filter projects by disambiguated folder
 list_projects { "folderName": "Work > Areas" }
 
-# Plain names still work (first match, backwards compatible)
+# A plain name shared by more than one folder is ambiguous and returns an error
+# listing each candidate's full path and ID (v2.0.0+)
 get_folder_by_id { "folderName": "Areas" }
 ```
 
-Path syntax is supported everywhere a `folderName` parameter is accepted: `add_project`, `add_folder`, `edit_item`, `duplicate_project`, `batch_add_items`, `batch_edit_items`, `list_projects`, and `get_folder_by_id`.
+Path syntax is supported everywhere a folder-name parameter (`folderName`, `parentFolderName` or `newFolderName`) is accepted: `add_project`, `add_folder`, `edit_item`, `duplicate_project`, `batch_add_items`, `batch_edit_items`, `list_projects`, and `get_folder_by_id`.
+
+**Duplicate folder names:** if a folder name or path (`folderName`, `newFolderName` or `parentFolderName`) matches more than one folder, the call fails (in `batch_add_items` and `batch_edit_items`, only that item fails) with an error listing each candidate's full path and folder ID. Disambiguate with `"Parent > Child"` path syntax, or pass the candidate's ID (`folderId`, `newFolderId` or `parentFolderId`; the error names the one your tool takes). When a top-level folder shares its name with a nested one, the path selects the nested copy, so only the top-level copy needs its ID. Two folders with the same full path both need their IDs. A candidate that is dropped, or sits inside a dropped folder, is marked `dropped` or `inside a dropped folder` after its ID, because a project filed into it would be dropped too. `edit_item` and `batch_edit_items` check the folder before changing anything else.
+
+**Duplicate project names:** a project name (`projectName`, `sourceProjectName`, `newProjectName`, `projectNames`, or `name` with `itemType: "project"`) that matches one project resolves to it, whatever its status. When several projects share the name, as a repeating project and the Completed copies it leaves do, the single live one is used: Active or On Hold, with no dropped folder above it. If there isn't exactly one live project, the call fails (in `batch_add_items`, `batch_edit_items`, `batch_remove_items` and `batch_mark_reviewed`, only that item or name fails) with an error listing each candidate's folder path, project ID and status; pass the candidate's ID (the error names the parameter your tool takes). Every tool that picks a single project by name follows this rule (v2.0.0+); `batch_filter_tasks`' `projectNames` filter still takes every project of the name. Removing a project by a shared name names the removed project's ID and status, and how many of that name remain.
 
 ### 3. 🔍 Perspective Views
 
@@ -836,7 +841,12 @@ All tools support both name and ID parameters. **IDs are more reliable** because
 |------|--------------|----------------|
 | `add_omnifocus_task` | `projectId` | `projectName` |
 | `add_project` | `folderId` | `folderName` |
+| `add_folder` | `parentFolderId` | `parentFolderName` |
+| `duplicate_project` | `sourceProjectId`, `folderId` | name equivalents |
+| `get_folder_by_id` | `folderId` | `folderName` |
+| `list_projects` | `folderId` | `folderName` |
 | `edit_item` | `newProjectId`, `newFolderId` | name equivalents |
+| `batch_edit_items` | `newProjectId`, `newFolderId` | name equivalents |
 | `batch_add_items` | `projectId`, `folderId` | name equivalents |
 | `filter_tasks` | `projectId`, `tagId` | `projectFilter`, `tagFilter` |
 | `get_tasks_by_tag` | `tagId` | `tagName` |
@@ -848,13 +858,15 @@ All tools support both name and ID parameters. **IDs are more reliable** because
 
 ### Tag References (names, IDs, paths)
 
-Tag names are not unique in OmniFocus — `Action > Training` and a dropped `Akamai > Training` can coexist. Every write field that takes tags (`tags` on `add_omnifocus_task` / `add_project` / `batch_add_items`, and `addTags` / `removeTags` / `replaceTags` on `edit_item` / `batch_edit_items`) resolves each entry as, in order:
+Tag names are not unique in OmniFocus — `Work > Errands` and a dropped `Old > Errands` can coexist. Every write field that takes tags (`tags` on `add_omnifocus_task` / `add_project` / `batch_add_items`, and `addTags` / `removeTags` / `replaceTags` on `edit_item` / `batch_edit_items`) resolves each entry as, in order:
 
 1. **Tag ID** (`"g02aqFORMEh"`) — exact match, any status
-2. **Path** (`"Action > Training"`) — walked from the top level, active tags only
-3. **Plain name** (`"Training"`) — active tags only; never matches a dropped tag. Created if missing.
+2. **Path** (`"Work > Errands"`) — walked from the top level, active tags only
+3. **Plain name** (`"Errands"`) — active tags only; never matches a dropped tag.
 
-An ID-shaped string or a path that does not resolve is an error — it never becomes a literal tag name. "ID-shaped" is a heuristic: 11 URL-safe base64 characters that also contain a digit, `_`, `-`, or an uppercase letter after the first character. An 11-letter word such as `Photography` is therefore still a name and gets created; a real ID made only of lowercase letters would be mistaken for a name (rare). When a plain name matches more than one active tag, the first is used and the response carries a warning listing every candidate path. Every tag that gets auto-created is reported in a warning.
+A plain name that matches no active tag is handled differently by the two kinds of tool (v2.0.0+). The edit tools (`addTags` / `replaceTags`) create it and report the creation in a warning. The add tools never create a tag: the item is added without it, and the reply names it in a `⚠️ No tag named "…", so it wasn't applied` line, so a mistyped name doesn't leave a stray tag.
+
+An ID-shaped string or a path that does not resolve is an error — it never becomes a literal tag name, and an add fails with nothing created. "ID-shaped" is a heuristic: 11 URL-safe base64 characters that also contain a digit, `_`, `-`, or an uppercase letter after the first character. An 11-letter word such as `Photography` is therefore still a name; a real ID made only of lowercase letters would be mistaken for a name (rare). When a plain name matches more than one active tag, the first is used and the response carries a warning listing every candidate path.
 
 `removeTags` resolves against the item's **own** tags (ID, path, then name — any status, so a dropped tag can be removed by name); a reference that matches nothing on the item is a warning and `tags (removed)` is not reported.
 

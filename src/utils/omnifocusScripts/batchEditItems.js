@@ -1,6 +1,6 @@
 // OmniJS script to edit multiple items in a single execution
 // This provides true batching - all edits happen in one OmniFocus session
-// Note: parseLocalDate and buildRRule are provided by sharedUtils.js
+// Note: parseLocalDate, buildRRule, buildRepetitionRule, resolveFolderRef, formatAmbiguousFolderError, resolveProjectRef and formatAmbiguousProjectError are provided by sharedUtils.js
 (() => {
   try {
     const args = typeof injectedArgs !== 'undefined' ? injectedArgs : {};
@@ -21,12 +21,26 @@
     let cachedFolders = null;
     let foldersById = null;
 
+    // Every project of each lower-cased name, so resolveProjectRef can apply
+    // the duplicate-name rule (#149)
     function getProjectsByName() {
       if (!projectsByName) {
         projectsByName = new Map();
-        flattenedProjects.forEach(p => projectsByName.set(p.name.toLowerCase(), p));
+        flattenedProjects.forEach(p => {
+          const key = p.name.toLowerCase();
+          const sameName = projectsByName.get(key);
+          if (sameName) {
+            sameName.push(p);
+          } else {
+            projectsByName.set(key, [p]);
+          }
+        });
       }
       return projectsByName;
+    }
+
+    function resolveProjectName(name) {
+      return resolveProjectRef(name, getProjectsByName().get(name.toLowerCase()) || []);
     }
 
     function getProjectsById() {
@@ -94,7 +108,19 @@
 
         if (itemType === 'project') {
           if (itemId) foundItem = Project.byIdentifier(itemId);
-          if (!foundItem && itemName) foundItem = getProjectsByName().get(itemName.toLowerCase());
+          if (!foundItem && itemName) {
+            const ref = resolveProjectName(itemName);
+            if (ref.ambiguous) {
+              results.push({
+                success: false,
+                id: itemId,
+                name: itemName,
+                error: formatAmbiguousProjectError(itemName, ref.matches, 'id')
+              });
+              continue;
+            }
+            foundItem = ref.project;
+          }
         } else {
           if (itemId) foundItem = Task.byIdentifier(itemId);
           if (!foundItem && itemName) foundItem = getTasksByName().get(itemName.toLowerCase());
@@ -113,6 +139,48 @@
         const changedProperties = [];
         const originalName = foundItem.name;
         const originalId = foundItem.id.primaryKey;
+
+        // Resolve the target folder BEFORE any write, so a folder lookup error
+        // (ambiguous name, unknown ID) can't leave this item's earlier edits
+        // half-applied. The move itself (and create-on-miss) still happens
+        // later, after every other edit except markReviewed. A failure from
+        // the move, or from markReviewed after it, leaves the earlier changes
+        // in place (#150).
+        let targetFolder = null;
+        if (itemType === 'project' && (edit.newFolderId || edit.newFolderName)) {
+          // Try ID first
+          if (edit.newFolderId) {
+            targetFolder = getFoldersById().get(edit.newFolderId);
+          }
+
+          // Fall back to name (supports "Parent > Child" paths)
+          if (!targetFolder && edit.newFolderName) {
+            const ref = resolveFolderRef(edit.newFolderName, getAllFolders());
+            if (ref.ambiguous) {
+              // Must not fall through to the create-folder branch below: that
+              // would add another folder sharing the name (issue #132).
+              results.push({
+                success: false,
+                id: originalId,
+                name: originalName,
+                error: formatAmbiguousFolderError(edit.newFolderName, ref.matches, 'newFolderId')
+              });
+              continue;
+            }
+            targetFolder = ref.folder;
+          }
+
+          // An ID that matches no folder is an error, unless the name resolved
+          if (!targetFolder && edit.newFolderId) {
+            results.push({
+              success: false,
+              id: originalId,
+              name: originalName,
+              error: `Folder not found with ID "${edit.newFolderId}"`
+            });
+            continue;
+          }
+        }
 
         // Resolve tag references (ID / "Parent > Child" path / active name) up front so
         // an unresolvable reference fails this edit before any property is changed.
@@ -230,9 +298,21 @@
             targetProject = getProjectsById().get(edit.newProjectId);
           }
 
-          // Fall back to name if ID not found or not provided
+          // Fall back to name if ID not found or not provided. Looked up here,
+          // after this item's other edits, so an ambiguous name leaves them in
+          // place, as a name that isn't found does (#150).
           if (!targetProject && edit.newProjectName) {
-            targetProject = getProjectsByName().get(edit.newProjectName.toLowerCase());
+            const ref = resolveProjectName(edit.newProjectName);
+            if (ref.ambiguous) {
+              results.push({
+                success: false,
+                id: originalId,
+                name: originalName,
+                error: formatAmbiguousProjectError(edit.newProjectName, ref.matches, 'newProjectId')
+              });
+              continue;
+            }
+            targetProject = ref.project;
           }
 
           if (targetProject) {
@@ -308,12 +388,7 @@
           } else if (edit.newRepetitionRule && edit.newRepetitionRule.frequency) {
             try {
               const rruleString = buildRRule(edit.newRepetitionRule);
-              const repeatFromCompletion = edit.newRepetitionRule.repeatFrom === 'completion';
-              if (repeatFromCompletion) {
-                foundItem.repetitionRule = new Task.RepetitionRule(rruleString, Task.RepetitionMethod.DeferUntilDate);
-              } else {
-                foundItem.repetitionRule = new Task.RepetitionRule(rruleString, Task.RepetitionMethod.DueDate);
-              }
+              foundItem.repetitionRule = buildRepetitionRule(rruleString, edit.newRepetitionRule.repeatFrom);
               changedProperties.push("repetition");
             } catch (repError) {
               results.push({
@@ -347,20 +422,8 @@
           changedProperties.push("status");
         }
 
-        // Project-specific: Move to folder (ID takes priority over name)
+        // Project-specific: Move to folder (target resolved before any write, above)
         if (itemType === 'project' && (edit.newFolderId || edit.newFolderName)) {
-          let targetFolder = null;
-
-          // Try ID first
-          if (edit.newFolderId) {
-            targetFolder = getFoldersById().get(edit.newFolderId);
-          }
-
-          // Fall back to name (supports "Parent > Child" paths)
-          if (!targetFolder && edit.newFolderName) {
-            targetFolder = resolveFolderByName(edit.newFolderName, getAllFolders());
-          }
-
           if (targetFolder) {
             const currentFolder = foundItem.parentFolder;
             if (currentFolder && currentFolder.id.primaryKey === targetFolder.id.primaryKey) {
@@ -369,17 +432,8 @@
               moveSections([foundItem], targetFolder);
               changedProperties.push("moved to folder");
             }
-          } else if (edit.newFolderId) {
-            // ID was provided but not found - error
-            results.push({
-              success: false,
-              id: originalId,
-              name: originalName,
-              error: `Folder not found with ID "${edit.newFolderId}"`
-            });
-            continue;
           } else {
-            // Name was provided but not found - create new folder
+            // Only a name (plain or path) that matched nothing reaches here: create a top-level folder with that literal name (#147)
             const newFolder = new Folder(edit.newFolderName);
             moveSections([foundItem], newFolder);
             changedProperties.push("moved to new folder");
