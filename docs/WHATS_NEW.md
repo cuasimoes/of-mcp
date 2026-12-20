@@ -54,7 +54,7 @@ Affected tools: `add_omnifocus_task`, `batch_add_items`, `get_project_by_id`, `s
 
 A repeating task created or edited with `repeatFrom: "due"`, or with no `repeatFrom`, is now saved as a fixed schedule that repeats regularly from the due date. Before, OmniFocus saved it as "due again after completion", so the due date drifted to the completion day every cycle. On OmniFocus 4.7 and later the rule is built with `RepetitionScheduleType.Regularly`; on earlier versions with the older fixed method, which upstream hasn't tested on a real OmniFocus. Existing tasks don't change until their rule is set again. `repeatFrom: "completion"` is unchanged.
 
-Affected tools: `add_omnifocus_task`, `batch_add_items`, `edit_item`, `batch_edit_items`.
+Affected tools: `add_omnifocus_task`, `edit_item`, `batch_edit_items`.
 
 ### A batch in which every item fails shows each item's error (upstream v2.1.4, their #146)
 
