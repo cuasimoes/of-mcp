@@ -3,6 +3,7 @@ import { batchAddItems, BatchAddItemsParams } from '../primitives/batchAddItems.
 import { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { ServerRequest, ServerNotification } from '@modelcontextprotocol/sdk/types.js';
 import { logger } from '../../utils/logger.js';
+import { formatBatchAddReply } from '../../utils/batchReply.js';
 
 const log = logger.child('batchAddItems:handler');
 
@@ -16,7 +17,7 @@ export const schema = z.object({
     plannedDate: z.string().optional().describe("The planned date in ISO format (YYYY-MM-DD or full ISO date)"),
     flagged: z.boolean().optional().describe("Whether the item is flagged or not"),
     estimatedMinutes: z.number().optional().describe("Estimated time to complete the item, in minutes"),
-    tags: z.array(z.string()).optional().describe("Tags to assign to the item. Each entry may be a tag ID, a 'Parent > Child' path, or a plain name. Names match active tags only (never dropped ones) and are created if missing; an ID or path that does not resolve fails this item."),
+    tags: z.array(z.string()).optional().describe("Tags to assign to the item. Each entry may be a tag ID, a 'Parent > Child' path, or a plain name. Names match active tags only (never dropped ones), regardless of case. A name that matches no active tag isn't created: the item is added without it, and its line in the reply says so. An ID or path that does not resolve fails that item, and nothing is created for it."),
 
     // Intra-batch references for hierarchical creation
     tempId: z.string().optional().describe("Temporary ID for this item within the batch - used to reference this item as a parent for other items"),
@@ -40,62 +41,22 @@ export async function handler(args: z.infer<typeof schema>, _extra: RequestHandl
     // Call the batchAddItems function (now uses true batching - single OmniJS script)
     const result = await batchAddItems(args.items as BatchAddItemsParams[]);
 
-    if (result.success) {
-      let message = `✅ Successfully added ${result.successCount} items.`;
+    const reply = formatBatchAddReply(result, (item, index) => {
+      // ID should always exist on success - log if missing
+      log.warn('Batch item created successfully but no ID returned', {
+        itemName: item.name,
+        itemType: item.type,
+        itemIndex: index
+      });
+    });
 
-      if (result.failureCount > 0) {
-        message += ` ⚠️ Failed to add ${result.failureCount} items.`;
-      }
-
-      // Include details about added items (use result.name since items may be reordered)
-      // IMPORTANT: Include IDs so callers can reference the created items
-      const details = result.results.map((item, index) => {
-        if (item.success) {
-          // ID should always exist on success - log if missing and inform user
-          let idText = '';
-          if (item.id) {
-            idText = ` (id: ${item.id})`;
-          } else {
-            log.warn('Batch item created successfully but no ID returned', {
-              itemName: item.name,
-              itemType: item.type,
-              itemIndex: index
-            });
-            idText = ' (Note: ID not available)';
-          }
-          let locationText = '';
-          if (item.container?.type === 'project' && item.container.name) {
-            locationText = ` in project "${item.container.name}"`;
-          } else if (item.container?.type === 'parentTask' && item.container.name) {
-            locationText = ` as a subtask of "${item.container.name}" (id ${item.container.id})`;
-          } else if (item.container?.type === 'inbox') {
-            locationText = ' in your inbox';
-          }
-          const warningText = item.warnings && item.warnings.length > 0
-            ? ` ⚠️ ${item.warnings.join(' ')}`
-            : '';
-          return `- ✅ ${item.type}: "${item.name}"${idText}${locationText}${warningText}`;
-        } else {
-          return `- ❌ ${item.type || 'item'}: "${item.name || 'unknown'}" - Error: ${item.error}`;
-        }
-      }).join('\n');
-
-      return {
-        content: [{
-          type: "text" as const,
-          text: `${message}\n\n${details}`
-        }]
-      };
-    } else {
-      // Batch operation failed completely
-      return {
-        content: [{
-          type: "text" as const,
-          text: `Failed to process batch operation: ${result.error}`
-        }],
-        isError: true
-      };
-    }
+    return {
+      content: [{
+        type: "text" as const,
+        text: reply.text
+      }],
+      ...(reply.isError ? { isError: true } : {})
+    };
   } catch (err: unknown) {
     const errorMessage = err instanceof Error ? err.message : String(err);
     log.error('Tool execution error', {

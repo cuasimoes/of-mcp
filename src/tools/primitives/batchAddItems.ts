@@ -1,5 +1,6 @@
 import { executeOmniFocusScript } from '../../utils/scriptExecution.js';
-import { RepetitionRule, TaskContainer } from './addOmniFocusTask.js';
+import { RepetitionRule } from './addOmniFocusTask.js';
+import { TaskLocation } from '../../utils/taskLocation.js';
 import { createValidationError, isStructuredError, OmniFocusError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 import { queryCache } from '../../utils/cache.js';
@@ -100,9 +101,11 @@ type ItemResult = {
   type?: string;
   id?: string;
   name?: string;
-  warnings?: string[];
-  container?: TaskContainer; // Tasks only: where the script actually placed the task
   error?: string;
+  // One line each for what wasn't applied to an item that was created (#164)
+  warnings?: string[];
+  // Tasks only: where the task landed, read back from it
+  location?: TaskLocation;
 };
 
 // Define the result type for the batch operation

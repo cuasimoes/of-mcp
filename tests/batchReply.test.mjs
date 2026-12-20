@@ -139,3 +139,15 @@ test('batch_edit_items: an edited item keeps its tag warnings at the end of its 
     '✅ Batch edit complete: 1 succeeded\n\n- ✅ task "t1": tags (added) ⚠️ Created new tag "SMOKE-tag".'
   );
 });
+
+test('batch_add_items: a task line names where the task landed, before its warnings', () => {
+  const NO_TAG = 'No tag named "SMOKE-missing", so it wasn\'t applied';
+  const reply = formatBatchAddReply({ success: true, successCount: 1, failureCount: 0, results: [
+    { success: true, type: 'task', name: 'SMOKE-task', id: 't1',
+      location: { type: 'project', name: 'SMOKE-project', id: 'p1' }, warnings: [NO_TAG] },
+  ] });
+  assert.equal(
+    reply.text,
+    `✅ Successfully added 1 items.\n\n- ✅ task: "SMOKE-task" (id: t1) in project "SMOKE-project" (id: p1) ⚠️ ${NO_TAG}`
+  );
+});

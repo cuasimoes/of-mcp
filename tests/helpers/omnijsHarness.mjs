@@ -85,3 +85,27 @@ export function addRepetitionGlobals(Task, { scheduleTypes = true } = {}) {
   }
   return Task;
 }
+
+// Stand-in for an OmniJS Tag, as this fork's tag resolver reads it
+// (resolveTagRefs in sharedUtils.js): `.effectiveActive` decides whether a
+// name or path may match it, `.parent` and `.children` carry the hierarchy for
+// paths, and `.id.primaryKey` is what an ID matches. `parent` links both ways.
+export function tag(name, id, { parent = null, effectiveActive = true } = {}) {
+  const t = { name, id: { primaryKey: id }, parent, children: [], effectiveActive };
+  if (parent) parent.children.push(t);
+  return t;
+}
+
+// Stand-in for the OmniJS Tag class over a list of tag stand-ins:
+// Tag.byIdentifier looks one up by ID, and `new Tag(name)` records the name
+// in Tag.created, so a test can check that nothing was created.
+export function tagClass(tags) {
+  function Tag(name) {
+    Tag.created.push(name);
+    this.name = name;
+    this.id = { primaryKey: `new-tag-${name}` };
+  }
+  Tag.created = [];
+  Tag.byIdentifier = (id) => tags.find((t) => t.id.primaryKey === id) || null;
+  return Tag;
+}

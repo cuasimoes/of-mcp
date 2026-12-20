@@ -1,6 +1,7 @@
 import { executeOmniFocusScript } from '../../utils/scriptExecution.js';
 import { queryCache } from '../../utils/cache.js';
 import { logger } from '../../utils/logger.js';
+import { TaskLocation } from '../../utils/taskLocation.js';
 
 const log = logger.child('addOmniFocusTask');
 
@@ -58,18 +59,26 @@ function validateParentTaskParams(params: AddOmniFocusTaskParams): {valid: boole
   return { valid: true };
 }
 
-// Container the script actually placed the task in (resolved from projectId/projectName/parent*)
-export interface TaskContainer {
-  type: 'inbox' | 'project' | 'parentTask';
-  id?: string;
-  name?: string;
+// What addTask.js reports, passed through to the handler's reply (#164).
+// tags: the tags applied, as OmniFocus names them. isRepeating: whether a
+// repetition rule was set. warnings: one line each for what wasn't applied.
+// notApplied: the arguments whose write failed after the task was created.
+export interface AddOmniFocusTaskResult {
+  success: boolean;
+  taskId?: string;
+  location?: TaskLocation;
+  tags?: string[];
+  isRepeating?: boolean;
+  warnings?: string[];
+  notApplied?: string[];
+  error?: string;
 }
 
 /**
  * Add a task to OmniFocus
  * Uses OmniJS to correctly parse ISO date formats and handle special characters
  */
-export async function addOmniFocusTask(params: AddOmniFocusTaskParams): Promise<{success: boolean, taskId?: string, container?: TaskContainer, warnings?: string[], error?: string}> {
+export async function addOmniFocusTask(params: AddOmniFocusTaskParams): Promise<AddOmniFocusTaskResult> {
   try {
     // Validate parameters
     if (!params.name) {
@@ -130,8 +139,11 @@ export async function addOmniFocusTask(params: AddOmniFocusTaskParams): Promise<
       return {
         success: true,
         taskId: parsed.taskId,
-        container: parsed.container,
-        warnings: parsed.warnings
+        location: parsed.location,
+        tags: parsed.tags,
+        isRepeating: parsed.isRepeating,
+        warnings: parsed.warnings,
+        notApplied: parsed.notApplied
       };
     } else {
       return {

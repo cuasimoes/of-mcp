@@ -503,7 +503,9 @@ function looksLikeTagId(ref) {
  * child of a dropped parent still reports `active` (#5). IDs match any tag. An
  * ID-shaped string or a path that fails to resolve is an error rather than a new
  * literal tag (#7); so is an empty entry. Plain names that match nothing become
- * `{createName}` entries when `createIfMissing` is set.
+ * `{createName}` entries when `createIfMissing` is set (the edit tools). Without it
+ * (the add tools, which never create tags) such a name is left out and named in a
+ * warning instead, so the item is added without it (upstream v3.0.1, their #164).
  *
  * @param {string[]} refs
  * @param {boolean} createIfMissing
@@ -564,6 +566,10 @@ function planTagRefs(refs, createIfMissing) {
       errors.push(`Tag not found with ID or name "${ref}"`);
     } else if (createIfMissing) {
       entries.push({ createName: ref, droppedCollision: droppedMatch });
+    } else {
+      warnings.push(droppedMatch
+        ? `No active tag named "${ref}" (a dropped tag has that name), so it wasn't applied`
+        : `No tag named "${ref}", so it wasn't applied`);
     }
   }
 
@@ -593,7 +599,8 @@ function materializeTagPlan(entries, createdByName, warnings) {
 /**
  * Resolve tag references for write paths (`tags` on add, addTags/replaceTags).
  * Plan first, then create — nothing is created when any entry fails to resolve,
- * so a bad entry never leaves half the tags behind.
+ * so a bad entry never leaves half the tags behind. Without `createIfMissing`
+ * nothing is ever created, so the call only reads.
  *
  * @param {string[]} refs - Tag IDs, paths, or names
  * @param {{createIfMissing?: boolean}} [options]

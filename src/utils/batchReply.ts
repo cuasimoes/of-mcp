@@ -8,6 +8,8 @@
 // per-item results. Those results are rendered whenever there are any, so an
 // all-fail batch shows each item's error instead of "undefined" (#146).
 
+import { describeTaskLocation, TaskLocation } from './taskLocation.js';
+
 export interface BatchOutcome<R> {
   success: boolean;
   successCount: number;
@@ -57,6 +59,9 @@ export interface AddItemResult extends ItemResult {
   // What wasn't applied to an item that was created (#164). Each goes at the
   // end of the item's line, and the item still counts as added.
   warnings?: string[];
+  // Tasks only: where the task landed, read back from it, named after its ID.
+  // Absent when it couldn't be read, and then the line names no location.
+  location?: TaskLocation;
 }
 
 export function formatBatchAddReply(
@@ -84,8 +89,9 @@ export function formatBatchAddReply(
         onMissingId(item, index);
         idText = ' (Note: ID not available)';
       }
+      const locationText = item.location ? ` ${describeTaskLocation(item.location, {})}` : '';
       const warningText = (item.warnings || []).map((warning) => ` ⚠️ ${warning}`).join('');
-      return `- ✅ ${item.type}: "${item.name}"${idText}${warningText}`;
+      return `- ✅ ${item.type}: "${item.name}"${idText}${locationText}${warningText}`;
     }
     return `- ❌ ${item.type || 'item'}: "${item.name || 'unknown'}" - Error: ${item.error}`;
   }, 'Failed to process batch operation');
