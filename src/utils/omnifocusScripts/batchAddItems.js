@@ -1,6 +1,6 @@
 // OmniJS script to add multiple items in a single execution
 // This provides true batching - all adds happen in one OmniFocus session
-// Note: parseLocalDate and buildRRule are provided by sharedUtils.js
+// Note: parseLocalDate, buildRRule, buildRepetitionRule, resolveFolderRef, formatAmbiguousFolderError, resolveProjectRef and formatAmbiguousProjectError are provided by sharedUtils.js
 (() => {
   try {
     const args = typeof injectedArgs !== 'undefined' ? injectedArgs : {};
@@ -21,10 +21,20 @@
     let cachedFolders = null;
     let foldersById = null;
 
+    // Every project of each lower-cased name, so resolveProjectRef can apply
+    // the duplicate-name rule (#149)
     function getProjectsByName() {
       if (!projectsByName) {
         projectsByName = new Map();
-        flattenedProjects.forEach(p => projectsByName.set(p.name.toLowerCase(), p));
+        flattenedProjects.forEach(p => {
+          const key = p.name.toLowerCase();
+          const sameName = projectsByName.get(key);
+          if (sameName) {
+            sameName.push(p);
+          } else {
+            projectsByName.set(key, [p]);
+          }
+        });
       }
       return projectsByName;
     }
@@ -188,7 +198,17 @@
               container = getProjectsById().get(projectId);
             }
             if (!container && projectName) {
-              container = getProjectsByName().get(projectName.toLowerCase());
+              const ref = resolveProjectRef(projectName, getProjectsByName().get(projectName.toLowerCase()) || []);
+              if (ref.ambiguous) {
+                results.push({
+                  success: false,
+                  type: itemType,
+                  name: itemName,
+                  error: formatAmbiguousProjectError(projectName, ref.matches, 'projectId')
+                });
+                continue;
+              }
+              container = ref.project;
             }
             if (container) {
               containerType = 'project';
@@ -237,12 +257,7 @@
           if (repetitionRule && repetitionRule.frequency) {
             try {
               const rruleString = buildRRule(repetitionRule);
-              const repeatFromCompletion = repetitionRule.repeatFrom === 'completion';
-              if (repeatFromCompletion) {
-                newTask.repetitionRule = new Task.RepetitionRule(rruleString, Task.RepetitionMethod.DeferUntilDate);
-              } else {
-                newTask.repetitionRule = new Task.RepetitionRule(rruleString, Task.RepetitionMethod.DueDate);
-              }
+              newTask.repetitionRule = buildRepetitionRule(rruleString, repetitionRule.repeatFrom);
             } catch (repError) {
               // Task created, just not repeating - capture warning for user
               repetitionWarning = `Could not set repetition rule: ${repError}`;
@@ -296,7 +311,17 @@
               container = getFoldersById().get(folderId);
             }
             if (!container && folderName) {
-              container = resolveFolderByName(folderName, getAllFolders());
+              const ref = resolveFolderRef(folderName, getAllFolders());
+              if (ref.ambiguous) {
+                results.push({
+                  success: false,
+                  type: itemType,
+                  name: itemName,
+                  error: formatAmbiguousFolderError(folderName, ref.matches, 'folderId')
+                });
+                continue;
+              }
+              container = ref.folder;
             }
             if (!container) {
               const searchRef = folderId ? `ID "${folderId}"` : `name "${folderName}"`;

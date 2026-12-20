@@ -17,7 +17,7 @@ export const schema = z.object({
   flagged: z.boolean().optional().describe("Whether the task is flagged or not"),
   estimatedMinutes: z.number().optional().describe("Estimated time to complete the task, in minutes"),
   tags: z.array(z.string()).optional().describe("Tags to assign to the task. Each entry may be a tag ID, a 'Parent > Child' path, or a plain name. Names match active tags only (never dropped ones) and are created if missing; an ID or path that does not resolve is an error."),
-  projectName: z.string().optional().describe("The name of the project to add the task to (will add to inbox if not specified)"),
+  projectName: z.string().optional().describe("The name of the project to add the task to (alternative to projectId). With no project or parent task, the task goes to the inbox. A name shared by several projects resolves to the single active or on-hold one outside a dropped folder; otherwise the call fails and the error lists every candidate's ID, to pass as projectId"),
   projectId: z.string().optional().describe("The ID of the project to add the task to (alternative to projectName). The response names the project the task was actually placed in."),
   parentTaskId: z.string().optional().describe("The ID of the parent task to create this task as a subtask"),
   parentTaskName: z.string().optional().describe("The name of the parent task to create this task as a subtask (alternative to parentTaskId)"),

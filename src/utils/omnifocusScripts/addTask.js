@@ -1,6 +1,6 @@
 // OmniJS script to add a task
 // This avoids AppleScript issues with ISO date parsing and special characters
-// Note: parseLocalDate and buildRRule are provided by sharedUtils.js
+// Note: parseLocalDate, buildRRule, buildRepetitionRule, resolveProjectRef and formatAmbiguousProjectError are provided by sharedUtils.js
 (() => {
   try {
     const args = typeof injectedArgs !== 'undefined' ? injectedArgs : {};
@@ -79,15 +79,20 @@
         }
       }
 
-      // Fall back to name lookup if ID not found or not provided
+      // Fall back to name lookup if ID not found or not provided. A name
+      // shared by several projects resolves to the single live one, or
+      // fails closed (#149).
       if (!container && projectName) {
-        const projectNameLower = projectName.toLowerCase();
-        for (const proj of allProjects) {
-          if (proj.name.toLowerCase() === projectNameLower) {
-            container = proj;
-            containerType = 'project';
-            break;
-          }
+        const ref = resolveProjectRef(projectName, allProjects);
+        if (ref.ambiguous) {
+          return JSON.stringify({
+            success: false,
+            error: formatAmbiguousProjectError(projectName, ref.matches, 'projectId')
+          });
+        }
+        if (ref.project) {
+          container = ref.project;
+          containerType = 'project';
         }
       }
 
@@ -169,19 +174,7 @@
     if (repetitionRule && repetitionRule.frequency) {
       try {
         const rruleString = buildRRule(repetitionRule);
-
-        // Determine repetition method based on repeatFrom
-        // 'due' = repeat from due date (Task.RepetitionMethod.DueDate)
-        // 'completion' = repeat from completion (Task.RepetitionMethod.DeferUntilDate)
-        const repeatFromCompletion = repetitionRule.repeatFrom === 'completion';
-
-        // Create the repetition rule
-        // OmniJS uses Task.RepetitionRule with method parameter
-        if (repeatFromCompletion) {
-          newTask.repetitionRule = new Task.RepetitionRule(rruleString, Task.RepetitionMethod.DeferUntilDate);
-        } else {
-          newTask.repetitionRule = new Task.RepetitionRule(rruleString, Task.RepetitionMethod.DueDate);
-        }
+        newTask.repetitionRule = buildRepetitionRule(rruleString, repetitionRule.repeatFrom);
       } catch (repError) {
         // If repetition rule fails, task is still created, just not repeating
         // Capture warning to return to user instead of silently logging
