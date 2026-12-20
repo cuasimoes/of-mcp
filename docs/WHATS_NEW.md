@@ -10,13 +10,9 @@ A port of upstream's ([mojenmojen/of-mcp](https://github.com/mojenmojen/of-mcp))
 
 ### A write is never retried once it has been sent to OmniFocus (upstream v2.1.0, their #154 and #152)
 
-Killing the `osascript` subprocess after 30 seconds does not cancel the script already running inside OmniFocus, so a retried write could land twice (upstream saw one `add_folder` call create four folders). Every OmniJS script is now listed as a read or a write. A write that fails after `osascript` has started is not retried, whatever the error, and the error says so:
+Killing the `osascript` subprocess after 30 seconds does not cancel the script already running inside OmniFocus, so a retried write could land twice (upstream saw one `add_folder` call create four folders). Every OmniJS script is now listed as a read or a write. A write that fails after `osascript` has started is not retried, whatever the error, and the reply warns that the change may have landed:
 
 > Script execution timed out after 30 seconds. The change may still have been applied.
->
-> - OmniFocus may be unresponsive or busy syncing.
-> - This was NOT retried: a timeout does not mean the change failed.
-> - Check OmniFocus before running this again, because running it again may create a duplicate.
 
 Any other failure after dispatch, such as output that won't parse, keeps its own first line and gets the same caveat. A failure before `osascript` starts is still a clean failure and is retried where the error allows. Reads are retried as before, apart from `diagnose_connection` and `get_custom_perspective_tasks`, which aren't repeated.
 
